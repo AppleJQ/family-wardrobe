@@ -20,8 +20,31 @@
 | garments | update / delete | garmentId, version；update另需patch |
 | cleanupUploads | 内部清理 | 无客户端入口，每小时补偿过期草稿、孤立文件、purging和30天回收站到期图片 |
 | wardrobe | V0.2领域接口 | 搜索、批量整理、回收站、收纳位置、云端搭配、导出分页，见下文 |
+| recipes | 家庭菜谱领域接口 | `home/list/get/create/update/delete/images.upload/images.get/preferences.save/shopping.* /ai.*`，本页“家庭菜谱” |
 
 返回 `{ok:true,data}` 或 `{ok:false,error:{code,message}}`。常用错误为 UNAUTHENTICATED、NO_FAMILY、FORBIDDEN、NOT_FOUND、HAS_FAMILY、INVITE_INVALID、RATE_LIMITED、CONFLICT、UPLOAD_INVALID、INVALID_IMAGE。未知错误只返回固定消息，不输出环境变量、身份上下文、原始事件或凭据。
+
+## 家庭菜谱
+
+`recipes` 是独立的 Event Function；同家庭成员共同维护菜谱、按所选成员饮食偏好调用 DeepSeek 生成/整理/推荐，并拥有自己的买菜清单。它不读取或写入`notebook_entries`日历/清单/笔记，不使用经期或衣橱数据。菜谱不含烹饪状态、菜谱口味标签、自家窍门或食材数量。微信调用原生云函数；H5、Android和Harmony通过`multiPlatformApi` group=`recipes`，共用Bearer及家庭权限。写请求携带`expectedFamilyId`与版本或`requestId`。
+
+新增集合均拒绝客户端读写：
+
+| 集合 | 内容 | 索引 |
+| --- | --- | --- |
+| recipes | 家庭菜名、分类、食材/调料名、步骤、私有图片ID及版本/归属 | `familyId ASC,status ASC,createdAt DESC,_id DESC` |
+| recipe_preferences | 家庭成员口味、不喜欢和必须避开食材 | 确定性`_id`读取 |
+| recipe_shopping_lists | 独立购买清单、来源菜名快照、条目和完成账号 | `familyId ASC,status ASC,createdAt DESC,_id DESC` |
+| recipe_assets | 私有照片上传状态、fileID与幂等指纹 | 确定性`_id`读取 |
+| recipe_ai_requests | 幂等任务、状态、token用量与确认后结果 | `familyId ASC,createdAt DESC,_id DESC` |
+
+`users`仅增加可选`recipeAiDay/recipeAiCalls`计数。AI额度按北京时间自然日每账号默认30个新请求，最高100；复用requestId不重计，也不在未知提交时自动重发。照片仍保存在私有存储，服务端签发最多300秒链接。删除菜谱不连带删除图片或已生成清单；本期没有图片引用计数及孤儿文件清理机制。
+
+接口字段：`home`接受两个游标；`list`用cursor/limit分页；`get`用recipeId。`create`用recipe+requestId；`update`用recipeId/version/patch；`delete`用recipeId/version。菜谱recipe仅name必填，可有category、ingredients、seasonings、steps、imageIds。`images.upload`用requestId/photoBase64，`images.get`用imageIds。`preferences.save`用memberId/taste/avoid/strict/version。`shopping.create`用name/dishes/items/requestId；更新/删除/勾选均用listId/version，勾选另用itemId/done。清单内容是独立快照。`ai.generate/import/recommend`用requestId/text/memberIds/mode/excludedRecipeIds/imageIds，`ai.get`只用requestId；草稿必须由用户确认再显式create/update。
+
+各集合生命周期：菜谱软删除从列表隐藏但原购物清单快照保留；偏好固定使用family/member确定性ID并以version更新；清单独立删除；AI请求保留计费及未知状态。菜谱图片目前不物理删除，避免未建引用追踪前误删可能共享的附件；后续需要单独规划引用计数/清理集合和迁移。
+
+部署前运行`npm run build:cloud`，创建五个集合、索引和拒绝规则；新增`.cloudbuild/recipes`部署为Nodejs20.19 Event、`index.main`、30秒，并更新`.cloudbuild/multiPlatformApi`。不配置HTTP/Timer触发。AI只复用已存在的服务端`DEEPSEEK_API_KEY`；可选`RECIPE_AI_DAILY_LIMIT`。本地构建不会创建云资源或部署。本轮实现尚未创建集合/部署函数、调用真实付费AI或发布客户端。
 
 ## 数据与权限
 
@@ -75,11 +98,11 @@ cleanupUploads的timer为 `0 0 * * * * *`（每小时），客户端调用被拒
 | action | 请求 | data |
 | --- | --- | --- |
 | status | 无 | version、batchLimit=20、trashRetentionDays=30、capabilities |
-| home | 同list的可选筛选与分页 | `{userId,family,members,accounts,garments:{items,cursor},locations}`；合并首屏读取，独立查询并行，图片签名后统一重新校验家庭权限 |
-| list | 可选search、memberId、category、color、season、location、locationId、status、limit、cursor | `{items,cursor}`；status指wearStatus，`all`显式包括淘汰 |
+| home | 同list的可选筛选与分页 | `{userId,family,members,accounts,garments:{items,cursor,total},locations}`；total为当前筛选下完整数量，合并首屏读取，独立查询并行，图片签名后统一重新校验家庭权限 |
+| list | 可选search、memberId、category、color、season、location、locationId、status、limit、cursor | `{items,cursor,total}`；total不受分页游标及limit影响；status指wearStatus，`all`显式包括淘汰 |
 | batchUpdate | items、patch | `{items}`，patch支持name/memberId/category/color/season/material/location/locationId/notes/status |
 | batchDelete | items | `{items}`，转入回收站 |
-| trash | 同list的筛选与分页 | `{items,cursor}`，仅deleted，返回deletedAt/restoreUntil |
+| trash | 同list的筛选与分页 | `{items,cursor,total}`，仅deleted，返回deletedAt/restoreUntil |
 | restore | items | `{items}`，仅30天内deleted可恢复 |
 | purge | items | `{success:true,purged,pending}`，仅deleted可永久删除，失败项保留purging等待timer |
 | locations.list | 无 | `{items:[{id,name,parentId,version}]}` |
@@ -120,7 +143,7 @@ cleanupUploads的timer为 `0 0 * * * * *`（每小时），客户端调用被拒
 | 变量 | 用途 |
 | --- | --- |
 | DEEPSEEK_API_KEY | 官方API密钥，不进入源码、小程序、生成物或日志 |
-| AI_DAILY_LIMIT | 每账号每北京时间自然日的新任务上限，默认30，最高100；相同请求重查不重复计数 |
+| AI_DAILY_LIMIT | 已停用；衣橱识别与搭配不设每日次数上限，status.dailyLimit返回null；同编号重查继续复用原任务 |
 
 客户端使用 `miniprogram/services/ai.ts`，仍经可信微信身份与家庭关系校验：
 
@@ -149,9 +172,9 @@ V0.2页面已接入智能识别/推荐。status同时返回发起账号今日全
 
 - cutout：get/process/apply，参数garmentId、mode（goods/common），process另需requestId；apply需预览返回的requestId及衣物version，返回最新version。仅可信微信身份、当前有效家庭与未删除衣物。客户端不提供图片URL，服务端取得原图短期链接，CI输出私有缓存，返回不含对象键的PNG Base64。
 - 桶family-wardrobe-cutout-1306311302，上海，私有读写。执行角色临时凭据签名，不配置新增长期Key。临时对象仅wardrobe-cutouts/v1/，生命周期1天；成功任务6小时有效，PNG重新编码去元数据、缩小至512KB内以适配微信函数返回。
-- garments.cutouts按原图/模式记录任务，事务领取避免并发重复费用；不改变衣物用户版本。users.cutoutDay/cutoutCalls每日最多30次，未知/运行不会自动重提交，显式restart新编号才重开。缓存临时读取失败只重查，已过期/确认对象缺失可显式再生成。
+- garments.cutouts按原图/模式记录任务，事务领取避免并发重复费用；不改变衣物用户版本。去背景不设每日次数上限，users.cutoutDay/cutoutCalls仅保留调用统计；未知/运行不会自动重提交，显式restart新编号才重开。缓存临时读取失败只重查，已过期/确认对象缺失可显式再生成。
 - apply复用已完成且未过期的同一预览任务，在私有云存储持久化PNG并保留透明通道；事务核对源照片、任务及version后切换imageFileId/cloudPath并递增version，不调用生成接口、不增加处理次数。appliedCutout识别已应用请求，响应丢失可重试；retainedImagePaths记录原图及上传前登记的候选路径，永久清理/过期补偿会一并删除，晚到上传重新进入补偿队列。客户端按钮为“替换原图”，只更新照片与版本，不覆盖未保存表单。
-- 保存前照片：cutout.processPhoto（requestId、base64）及getPhoto（requestId），仅当前微信账号及其有效家庭访问。服务端校验并规范化原图后放入相同临时私有桶，以60秒签名链接交给通用抠图，完成后移除临时源图；结果6小时可查询，临时对象生命周期仍1天。users.photoCutouts内部记录最多60个、保留24小时，请求新建限6小时内，沿用同一每日30次计数；已运行/未知只查询，不静默重做。接口不创建衣物、不返回对象键或签名链接。
+- 保存前照片：cutout.processPhoto（requestId、base64）及getPhoto（requestId），仅当前微信账号及其有效家庭访问。服务端校验并规范化原图后放入相同临时私有桶，以60秒签名链接交给通用抠图，完成后移除临时源图；结果6小时可查询，临时对象生命周期仍1天。users.photoCutouts内部记录保留24小时，不设60条任务数拦截；请求新建限6小时内，不限制每日处理次数，调用次数仍记录；已运行/未知只查询，不静默重做。接口不创建衣物、不返回对象键或签名链接。
 - garments.upload增加可选transparent=true：服务端仍核对草稿、上传者、家庭及期限，验证PNG签名/CRC/尺寸/512KB并去除元数据，以.png路径保存透明图；普通图片继续原JPEG规范化。客户端只有采用保存前抠图时发送此项，保存成功前仍是本机批次。
 - save将建草稿与上传认领合入同一事务，存储完成后第二次事务核对权限/成员/代次并激活；active同编号重试不再上传，不同表单仍拒绝。旧beginUpload/upload保留。adapter对事务内部请求排队，事务外读取仍并行，避免CloudBase TransactionBusy。
 - list/trash保留开始及图片URL签发后的两次鉴权，删除重复入口/签名前读取；home契约不变。runtime/wardrobe-runtime显式__measure=true返回数字performance耗时/计数，普通响应无此字段，不记录身份、表单、图片或链接。
@@ -206,7 +229,7 @@ HTTP 请求为 POST `Content-Type: application/json`，正文固定 `{ "group": 
 2. 建立上述集合/索引/拒绝规则。部署 `multiPlatformApi` 为Nodejs20.19 Event、index.main、30秒，建议512 MiB内存（scrypt并发需要内存）。保留原微信函数，无需为其开HTTP。需要photoBase64的原微信garments函数及共享身份改动的包按此次生成物更新；只部署新增网关不能更新旧函数里的新增动作。
 3. 为 `multiPlatformApi` 单独配置HTTPS访问服务路由，使用标准HTTP事件体和集成响应，不做任意函数转发。网关允许未携带CloudBase SDK登录态的HTTP请求到达此函数，由应用的Bearer会话鉴权。原9个函数继续沿用原调用规则，cleanupUploads保持禁止客户端调用。不要全局把`*`函数规则改为匿名允许。
 4. `multiPlatformApi`服务端配置 `CLOUD_API_ALLOWED_ORIGINS` 为逗号分隔的**完整精确Origin**，例如 `https://wardrobe.example.com,http://localhost:5173`，禁止`*`、路径、尾部斜线、通配子域或null。未配置时所有带Origin的浏览器请求拒绝；原生端无Origin仍可使用Bearer会话。只对匹配来源回复CORS头，不启用Access-Control-Allow-Credentials。OPTIONS仅允许POST和Content-Type/Authorization。
-5. 在新增网关函数配置与原ai函数一致的 `DEEPSEEK_API_KEY`、`AI_DAILY_LIMIT`；去背景复用原私有桶和执行角色临时凭据，不创建长期密钥。给网关执行角色同等数据库、CloudBase存储和CI最小权限。不要把这些环境变量写入前端、文档或日志。
+5. 在新增网关函数配置与原ai函数一致的 `DEEPSEEK_API_KEY`；衣橱服务不再读取 `AI_DAILY_LIMIT`。去背景复用原私有桶和执行角色临时凭据，不创建长期密钥。给网关执行角色同等数据库、CloudBase存储和CI最小权限。不要把这些环境变量写入前端、文档或日志。
 6. H5构建填写网关HTTPS地址；Android/鸿蒙构建使用同地址。微信保持原合法域名/小程序环境绑定。此源码和本地构建不创建路由、集合、规则或线上配置。
 
 HTTP事件/集成响应遵循 [CloudBase HTTP访问云函数](https://docs.cloudbase.net/service/access-cloud-function) 和 [函数输出](https://docs.cloudbase.net/cbrf/how-to-writing-functions-code)；可信IP说明参考 [Node端getClientIP](https://docs.cloudbase.net/api-reference/webv3-pg/authentication) 与 [网关源IP规则](https://docs.cloudbase.net/service/custom-domain)。线上路由、真实CORS、双微信账号、真机安装与付费供应商调用须分别验收；本地内存仓储测试不替代云端事务和权限验收。

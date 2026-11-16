@@ -6,7 +6,7 @@ type ViewGarment = Garment & { categoryLabel: string; locationShort: string };
 type ViewOutfit = Outfit & { items: ViewGarment[] };
 
 const store = createWardrobeStore();
-const categoryLabels: Record<GarmentCategory, string> = { onepiece: '整装', top: '上衣', bottom: '裤子', hat: '帽子' };
+const categoryLabels: Record<GarmentCategory, string> = { onepiece: '整装', top: '上衣', bottom: '裤子', hat: '帽子', skirt: '裙子', coat: '外套' };
 
 const toViewGarment = (garment: Garment): ViewGarment => ({
   ...garment,

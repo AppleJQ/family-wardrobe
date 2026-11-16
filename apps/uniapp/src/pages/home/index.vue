@@ -3,9 +3,8 @@ import createController from '../../controllers/home';
 import { usePage } from '../../platform/use-page';
 import { displayPath } from '../../platform/files';
 import AppUpdatePanel from '../../components/AppUpdatePanel.vue';
-import AiResult from '../../components/AiResult.vue';
-const { refs, handlers, allowed } = usePage(createController, '/pages/home/index');
-const { appName, statusBarHeight, assets, family, members, accounts, loading, ready, error } = refs;
+const { refs, handlers, allowed } = usePage(createController, '/pages/home/index', { hydrateFiles: false });
+const { appName, statusBarHeight, assets, family, loading, ready, error } = refs;
 </script>
 <template><view v-if="allowed" class="home-shell" :style="'padding-top: ' + (statusBarHeight) + 'px;'">
 <view class="home-header">
@@ -19,20 +18,11 @@ const { appName, statusBarHeight, assets, family, members, accounts, loading, re
 <text class="home-title">把一家人的日常，<text>放在一起。</text>
 </text>
 </view>
-<view v-if="loading" class="family-summary home-skeleton">
-<view class="family-symbol">家</view>
-<view>
-<view class="skeleton-line">
-</view>
-<text>正在打开我们的家…</text>
-</view>
-</view>
-<view v-else-if="error" class="home-error">
+<view v-if="error" class="home-error">
 <text>{{ error }}</text>
 <button class="home-secondary" @tap="handlers.refresh">重新加载</button>
 </view>
-<template v-else-if="ready">
-<view v-if="!family" class="family-welcome">
+<view v-if="ready && !family && !loading && !error" class="family-welcome">
 <view class="family-symbol">家</view>
 <text class="welcome-title">给一家人的日常，安个家</text>
 <text class="home-subtitle">使用各自的账号，创建或加入同一个家庭。</text>
@@ -41,12 +31,17 @@ const { appName, statusBarHeight, assets, family, members, accounts, loading, re
 <view class="home-section-title">
 <text>家里的小事</text>
 </view>
-<view v-if="family" class="module-card notebook-module" @tap="handlers.openNotebook">
+<view class="module-card notebook-module" @tap="handlers.openRecipes">
+<view class="module-top"><view class="module-icon"><text class="notebook-symbol">♧</text></view><text class="module-title">家庭菜谱</text></view>
+<text class="module-description">把喜欢的菜，记在我们家。<text>一起选菜，一起买齐。</text></text>
+<view class="module-bottom"><text>打开菜谱</text><text>↗</text></view>
+</view>
+<view class="module-card notebook-module" @tap="handlers.openNotebook">
 <view class="module-top"><view class="module-icon"><text class="notebook-symbol">▤</text></view><text class="module-title">家庭记事</text></view>
 <text class="module-description">日历、清单和笔记，一起记住生活。<text>哪天做什么，打开就知道。</text></text>
 <view class="module-bottom"><text>打开记事</text><text>↗</text></view>
 </view>
-<view v-if="family" class="module-card" @tap="handlers.openWardrobe">
+<view class="module-card" @tap="handlers.openWardrobe">
 <view class="module-top">
 <view class="module-icon">
 <image :src="displayPath((assets?.imgShirt))" mode="aspectFit">
@@ -61,17 +56,6 @@ const { appName, statusBarHeight, assets, family, members, accounts, loading, re
 <text>↗</text>
 </view>
 </view>
-<view v-else class="module-card module-unjoined">
-<view class="module-top">
-<view class="module-icon">
-<image :src="displayPath((assets?.imgShirt))" mode="aspectFit">
-</image>
-</view>
-<text class="module-title">家庭衣橱</text>
-</view>
-<text class="module-description">加入家庭后，和家人一起收录、整理衣物。</text>
-</view>
-</template>
 <view class="home-footer">
 <text class="privacy-link" @tap="handlers.viewPrivacy">隐私保护指引</text>
 </view>
@@ -100,7 +84,6 @@ const { appName, statusBarHeight, assets, family, members, accounts, loading, re
 .home-title { display: block; font-size: 50rpx; line-height: 1.5; font-weight: 700; letter-spacing: -1rpx; }
 .home-title > text, .module-description > text { display: block; }
 .home-subtitle { color: #7b8178; font-size: 25rpx; line-height: 1.8; }
-.family-summary { display: flex; align-items: center; gap: 22rpx; padding: 28rpx; border: 1rpx solid #e2e7dc; border-radius: 24rpx; background: #fffefa; }
 .family-symbol { flex-shrink: 0; width: 78rpx; height: 78rpx; display: flex; align-items: center; justify-content: center; border-radius: 24rpx; background: #eaf0e6; color: #456b53; font-weight: 700; font-size: 32rpx; }
 .home-section-title { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin: 48rpx 0 24rpx; font-size: 30rpx; font-weight: 600; }
 .module-card { background: #eaf0e6; border: 1rpx solid #dbe5d7; border-radius: 30rpx; padding: 32rpx; }
@@ -111,7 +94,6 @@ const { appName, statusBarHeight, assets, family, members, accounts, loading, re
 .module-description { display: block; color: #687961; line-height: 1.9; font-size: 25rpx; }
 .module-bottom { display: flex; justify-content: space-between; align-items: center; border-top: 1rpx solid #d3dfcd; margin-top: 30rpx; padding-top: 24rpx; font-size: 25rpx; color: #456b53; font-weight: 600; }
 .module-bottom > text:last-child { font-size: 35rpx; }
-.module-unjoined { background: #f0f1e9; }
 .notebook-module { margin-bottom: 28rpx; }
 .notebook-symbol { font-size: 50rpx; color: #456b53; }
 .family-welcome { text-align: center; padding: 32rpx; background: #fffefa; border: 1rpx solid #e2e7dc; border-radius: 24rpx; }
@@ -129,6 +111,4 @@ const { appName, statusBarHeight, assets, family, members, accounts, loading, re
 .home-nav-item image { width: 36rpx; height: 36rpx; opacity: .6; }
 .home-nav-item.active { color: #456b53; font-weight: 600; }
 .home-nav-item.active image { opacity: 1; }
-.home-skeleton { color: #7b8178; font-size: 24rpx; }
-.skeleton-line { width: 220rpx; height: 24rpx; background: #e9ede3; border-radius: 8rpx; margin-bottom: 20rpx; }
 </style>

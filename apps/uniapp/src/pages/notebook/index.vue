@@ -9,12 +9,16 @@ import NotebookDetail from '../../components/notebook/NotebookDetail.vue';
 import NotebookAi from '../../components/notebook/NotebookAi.vue';
 import NotebookSheet from '../../components/notebook/NotebookSheet.vue';
 import CyclePanel from '../../components/cycle/CyclePanel.vue';
+import PageBackGuard from '../../components/PageBackGuard.vue';
 import type { NotebookEntry } from '../../services/notebook';
 import { APP_ROUTES } from '../../config/app';
 import { platform, isWechat } from '../../platform/runtime';
-const {snapshot,entries,active,lists,notes,members,accounts,tab,selectedDate,weekend,personFilter,noteFilter,query,loading,busy,error,initialized,editor,selected,showTrash,trash,showAi,aiText,aiMode,aiResult,aiRequest,name,memberName,refresh,openEntry,startEditor,saveEditor,closeEditor,createLinkedList,toggleItem,copyList,remove,loadTrash,restore,purge,chooseImages,linkSelf,runAi,resetAi,subscribe}=useNotebook();
+const {snapshot,entries,active,lists,notes,members,accounts,tab,selectedDate,weekend,personFilter,noteFilter,query,loading,busy,error,initialized,editor,selected,showTrash,trash,showAi,aiText,aiMode,aiResult,aiRequest,name,memberName,refresh,openEntry,startEditor,saveEditor,closeEditor,createLinkedList,toggleItem,copyList,remove,loadTrash,restore,purge,chooseImages,linkSelf,runAi,resetAi,subscribe,handleBack:backInNotebook}=useNotebook();
 const cycleTab=ref(false),cyclePanel=ref<InstanceType<typeof CyclePanel>|null>(null);
 const cycleStandalone=computed(()=>cycleTab.value&&cyclePanel.value?.view!==undefined&&cyclePanel.value.view!=='calendar');
+const backGuard=ref<InstanceType<typeof PageBackGuard>|null>(null);
+const cycleHasBack=computed(()=>cycleTab.value&&!!cyclePanel.value&&(cycleStandalone.value||!!cyclePanel.value.sheet||cyclePanel.value.busy));
+const hasBack=computed(()=>busy.value||!!editor.value||!!selected.value||showTrash.value||showAi.value||cycleHasBack.value);
 const cycleStatusBarHeight=platform.getWindowInfo().statusBarHeight;
 const filteredNotes=computed(()=>notes.value.filter(n=>(!noteFilter.value||n.noteMemberId===noteFilter.value)&&(!query.value||(n.title+n.body).toLowerCase().includes(query.value.toLowerCase()))).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.updatedAt-a.updatedAt));
 const self=computed(()=>accounts.value.find(a=>a.isSelf));
@@ -23,17 +27,18 @@ const related=(id:string)=>active.value.filter(e=>e.kind==='event'&&e.listId===i
 const updated=(time:number)=>new Date(time+8*3600000).toISOString().slice(5,10).replace('-','月')+'日';
 const daysLeft=(entry:NotebookEntry)=>Math.max(0,Math.ceil((30*86400000-(Date.now()-(entry.deletedAt||0)))/86400000));
 async function switchTab(kind:'event'|'list'|'note'|'cycle'){if(busy.value)return;if(cycleTab.value&&kind!=='cycle'&&cyclePanel.value&&!await cyclePanel.value.beforeLeave())return;cycleTab.value=kind==='cycle';if(kind!=='cycle')tab.value=kind;query.value='';}
-function leavePage(){const pages=getCurrentPages();if(pages.length>1)uni.navigateBack();else uni.reLaunch({url:APP_ROUTES.home});}
-async function back(){if(busy.value)return;if(cycleTab.value&&cyclePanel.value&&await cyclePanel.value.handleBack())return;leavePage();}
+async function leavePage(){await backGuard.value?.release();const pages=getCurrentPages();if(pages.length>1)uni.navigateBack();else uni.reLaunch({url:APP_ROUTES.home});}
+async function back(){if(await backInNotebook())return;if(cycleTab.value&&cyclePanel.value&&await cyclePanel.value.handleBack())return;await leavePage();}
 async function refreshPage(){await refresh();if(cycleTab.value)await cyclePanel.value?.resume();}
 function setAiMode(mode:'parse'|'query'){aiMode.value=mode;resetAi();}
 function openFamily(){uni.navigateTo({url:APP_ROUTES.family});}
 onShow(()=>{if(cycleTab.value)void cyclePanel.value?.resume();});
 onHide(()=>cyclePanel.value?.pause());
-onBackPress(event=>{if(event.from==='navigateBack'||!cycleTab.value||!cyclePanel.value)return false;void cyclePanel.value.handleBack().then(handled=>{if(!handled)leavePage();});return true;});
+onBackPress(event=>{if(event.from==='navigateBack'||!hasBack.value)return false;void back();return true;});
 </script>
 <template>
   <view class="nb-page" :class="{'nb-cycle-mode':cycleTab,'nb-cycle-standalone':cycleStandalone,'nb-cycle-wechat':cycleTab&&isWechat}" :style="cycleTab?'padding-top:'+cycleStatusBarHeight+'px;':''">
+    <PageBackGuard ref="backGuard" :active="hasBack" :back="back" />
     <view v-if="!cycleTab" class="nb-topbar"><button class="nb-icon" aria-label="返回首页" @tap="back">‹</button><text>小猪猪的家</text><button class="nb-text-button" :disabled="busy||loading||cyclePanel?.busy" @tap="refreshPage">刷新</button></view>
     <view v-if="!cycleStandalone" class="nb-brand"><view><text class="nb-title">家庭记事</text><text class="nb-caption nb-block">把要记住的事，放在一起。</text></view><view class="nb-avatars"><text v-for="account in accounts.slice(0,2)" :key="account.userId">{{account.name.slice(0,1)}}</text><text v-if="cycleTab" class="nb-cycle-shared">共同记录</text></view></view>
     <view v-if="!cycleStandalone" class="nb-tabs"><button :class="{active:!cycleTab&&tab==='event'}" @tap="switchTab('event')">日历</button><button :class="{active:!cycleTab&&tab==='list'}" @tap="switchTab('list')">清单</button><button :class="{active:!cycleTab&&tab==='note'}" @tap="switchTab('note')">笔记</button><button :class="{active:cycleTab}" @tap="switchTab('cycle')">经期</button></view>

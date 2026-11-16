@@ -3,7 +3,6 @@ import { design } from '../config/design-assets';
 import { call, FamilySnapshot } from '../services/cloud';
 import { platform as wx } from '../platform/runtime';
 import { definePage } from '../platform/page-state';
-import { removeFile } from '../platform/files';
 import {getSession} from '../services/session';
 import {isWechat} from '../platform/runtime';
 export default function createController() {
@@ -27,9 +26,10 @@ return definePage({
   onHide() { generation++; this.setData({ loading: false }); },
   onUnload() { disposed = true; generation++; },
   async refresh() {
+    if (disposed || this.data.loading || (!isWechat && (getSession()?.userId || '') !== accountId)) return;
     const request = ++generation;
-    // Revalidate the current household before displaying any shared information.
-    this.setData({ loading: true, ready: false, error: '', family: null, members: [], accounts: [] });
+    // The home shows public navigation; each destination validates its own data.
+    this.setData({ loading: true, error: '' });
     try {
       const snapshot = await call<FamilySnapshot>('bootstrapUser', 'bootstrap');
       if (disposed || request !== generation || (!isWechat&&(getSession()?.userId||'')!==accountId)) return;
@@ -40,11 +40,18 @@ return definePage({
       if (!disposed && request === generation) this.setData({ loading: false });
     }
   },
+  openModule(url: string) {
+    if (disposed || (!isWechat && (getSession()?.userId || '') !== accountId)) return;
+    wx.navigateTo({ url: this.data.ready && !this.data.family ? APP_ROUTES.family : url });
+  },
   openWardrobe() {
-    if (this.data.ready && this.data.family) wx.navigateTo({ url: APP_ROUTES.wardrobe });
+    this.openModule(APP_ROUTES.wardrobe);
   },
   openNotebook() {
-    if (this.data.ready && this.data.family) wx.navigateTo({ url: APP_ROUTES.notebook });
+    this.openModule(APP_ROUTES.notebook);
+  },
+  openRecipes() {
+    this.openModule(APP_ROUTES.recipes);
   },
   openFamily() { wx.navigateTo({ url: APP_ROUTES.family }); },
   viewPrivacy() {

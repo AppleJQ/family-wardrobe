@@ -70,9 +70,7 @@ export function createPhotoCutoutService(repo: Repository, provider: CutoutProvi
         return { task: existing, start: false };
       }
       const day = new Date(now() + 8 * 3600000).toISOString().slice(0, 10), used = current.cutoutDay === day ? current.cutoutCalls || 0 : 0;
-      if (used >= 30) return fail('CUTOUT_DAILY_LIMIT', '今日去背景次数已用完，请明天再试');
       const tasks = (current.photoCutouts || []).filter(task => task.startedAt > now() - 24 * 3600000);
-      if (tasks.length >= 60) return fail('CUTOUT_DAILY_LIMIT', '暂时无法处理更多照片，请稍后再试');
       const attempt = hash(randomUUID()), root = `wardrobe-cutouts/v1/${hash(familyId)}/${hash(userId)}/${attempt}`;
       const task: PhotoCutoutTask = { requestId, familyId, fingerprint, sourceId: fingerprint, sourceKey: `${root}.jpg`, key: `${root}.png`, attempt,
         status: 'running', error: '', errorCode: '', startedAt: now(), expiresAt: now() + TTL };

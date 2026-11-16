@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import createController from '../../controllers/cloud';
 import { usePage } from '../../platform/use-page';
 import { displayPath } from '../../platform/files';
 import AppUpdatePanel from '../../components/AppUpdatePanel.vue';
 import AiResult from '../../components/AiResult.vue';
 import SectionNavigation from '../../components/SectionNavigation.vue';
+import PageBackGuard from '../../components/PageBackGuard.vue';
+import WardrobeLoading from '../../components/WardrobeLoading.vue';
 import { isWechat } from '../../platform/runtime';
-const { refs, handlers, allowed } = usePage(createController, '/pages/cloud/index');
-const { appName, entryScreen, statusBarHeight, screen, ready, loading, saving, error, selectedMember, selectedMemberName, category, garments, cursor, listContext, selected, form, formDirty, categoryNames, memberNames, search, filterColor, filtersOpen, selecting, selectedIds, locations, locationNames, locationIds, batch, batchIndex, photoCount, replaceBatchIndex, batchProgress, recognizingBatch, recognitionPending, outfits, outfitCursor, outfitForm, outfitPicked, outfitMemberName, suggestionCategory, outfitCandidates, candidateCursor, pickerReturn, pickedIds, aiStatus, aiTask, aiHistory, aiCursor, aiBusy, pendingAi, recommendations, aiMemberIndex, aiOccasion, aiSeason, lockedIds, lockedNames, lockedGarments, exporting, exportCount, exportPath, exportBytes, cutoutPath, cutoutRequestId, cutoutVersion, imagePath, inviteToken, invitePreview, inviteInput, inviteId, showPrivacy, privacyContractName, assets, family, members } = refs;
+const backGuard = ref<InstanceType<typeof PageBackGuard> | null>(null);
+const { refs, handlers, allowed, initializing, initializationError, retryInitialization } = usePage(() => createController({ beforeLeave: () => backGuard.value?.release() }), '/pages/cloud/index');
+const { appName, entryScreen, statusBarHeight, screen, ready, loading, loadingMore, saving, error, selectedMember, selectedMemberName, category, garments, garmentTotal, cursor, listContext, selected, form, formDirty, categoryNames, memberNames, search, filterColor, filtersOpen, selecting, selectedIds, locations, locationNames, locationIds, batch, batchIndex, photoCount, replaceBatchIndex, batchProgress, recognizingBatch, recognitionPending, outfits, outfitCursor, outfitForm, outfitPicked, outfitMemberName, suggestionCategory, outfitCandidates, candidateCursor, pickerReturn, pickedIds, aiStatus, aiTask, aiHistory, aiCursor, aiBusy, pendingAi, recommendations, aiMemberIndex, aiOccasion, aiSeason, lockedIds, lockedNames, lockedGarments, exporting, exportCount, exportPath, exportBytes, cutoutPath, cutoutRequestId, cutoutVersion, imagePath, inviteToken, invitePreview, inviteInput, inviteId, showPrivacy, privacyContractName, assets, family, members } = refs;
 const navigation = computed(() => {
   const pages = {
     wardrobe: { title: '家庭衣橱', parent: '', parentLabel: '首页' },
@@ -27,7 +30,8 @@ const navigation = computed(() => {
 });
 const navigationDisabled = computed(() => saving.value || recognizingBatch.value || exporting.value || aiBusy.value);
 </script>
-<template><view v-if="allowed" class="app-shell cloud-shell" :style="'padding-top: ' + (statusBarHeight) + 'px;'">
+<template><view v-if="allowed || initializing || initializationError" class="app-shell cloud-shell" :style="'padding-top: ' + (statusBarHeight) + 'px;'">
+<PageBackGuard ref="backGuard" :active="!!navigation.parent || navigationDisabled" :back="handlers.back" />
 <view class="cloud-header">
 <image :src="displayPath((assets?.imgSprout))" mode="aspectFit">
 </image>
@@ -46,33 +50,15 @@ const navigationDisabled = computed(() => saving.value || recognizingBatch.value
   @back="navigation.parent ? handlers.nav({ currentTarget: { dataset: { screen: navigation.parent } } }) : handlers.goHome()"
   @home="handlers.goHome"
 />
-<view v-if="error" class="cloud-error">
-<text>{{ error }}</text>
-<text v-if="!ready" @tap="handlers.bootstrap" class="link">重试连接</text>
+<view v-if="error || initializationError" class="cloud-error">
+<text>{{ initializationError || error }}</text>
+<text v-if="initializationError" @tap="retryInitialization" class="link">重新加载</text>
+<text v-else-if="!ready" @tap="handlers.bootstrap" class="link">重试连接</text>
 <text v-else-if="family" @tap="handlers.refresh" class="link">重新加载</text>
 </view>
-<view v-if="!ready && loading" class="loading-preview">
-<text class="title-xl">{{ screen === 'account' ? '正在打开我的家庭' : '正在打开你的衣橱' }}</text>
-<text class="muted">{{ screen === 'account' ? '正在同步家庭信息…' : '正在同步最新衣物…' }}</text>
-<view class="loading-members">
-<view>
-</view>
-<view>
-</view>
-<view>
-</view>
-</view>
-<view v-if="screen !== 'account'" class="garment-grid">
-<template v-for="(item, index) in [1,2,3,4]" :key="item">
-<view class="loading-card">
-<view class="loading-photo">
-</view>
-<view class="loading-line">
-</view>
-</view>
-</template>
-</view>
-</view>
+<WardrobeLoading v-if="!ready && (initializing || loading) && !error && !initializationError"
+  :title="screen === 'account' ? '正在加载家庭信息…' : '正在加载衣橱…'"
+  message="首次打开可能需要几秒，请稍候" :skeleton="screen !== 'account'" />
 <template v-if="ready && !family">
 <view class="intro">
 <text class="title-xl">一家人的日常，<text>一起好好照顾</text>
@@ -124,6 +110,8 @@ const navigationDisabled = computed(() => saving.value || recognizingBatch.value
 <view :class="'chip ' + (category === 'hat' ? 'chip-active' : '')" data-category="hat" @tap="handlers.filterCategory">帽子</view>
 <view :class="'chip ' + (category === 'top' ? 'chip-active' : '')" data-category="top" @tap="handlers.filterCategory">上衣</view>
 <view :class="'chip ' + (category === 'bottom' ? 'chip-active' : '')" data-category="bottom" @tap="handlers.filterCategory">裤子</view>
+<view :class="'chip ' + (category === 'skirt' ? 'chip-active' : '')" data-category="skirt" @tap="handlers.filterCategory">裙子</view>
+<view :class="'chip ' + (category === 'coat' ? 'chip-active' : '')" data-category="coat" @tap="handlers.filterCategory">外套</view>
 </view>
 <view class="cloud-search">
 <input class="search-input" :value="(search)" data-field="search" @input="handlers.filterInput" @confirm="handlers.applyFilters" placeholder="搜索名称、备注" confirm-type="search">
@@ -143,7 +131,10 @@ const navigationDisabled = computed(() => saving.value || recognizingBatch.value
 </view>
 </view>
 <view class="section-title wardrobe-heading">
+<view class="wardrobe-heading-summary">
 <text class="wardrobe-heading-title">{{ screen === 'trash' ? '回收站衣物' : selectedMemberName + '的衣橱' }}</text>
+<text v-if="garmentTotal !== null" class="wardrobe-count">共{{ garmentTotal }}件</text>
+</view>
 <view v-if="screen !== 'trash'" class="wardrobe-heading-actions">
 <button class="wardrobe-action wardrobe-add" :disabled="!!((saving))" @tap="handlers.openUpload">{{ batch?.length ? '继续录入（' + batch?.length + '）' : '＋ 添加衣物' }}</button>
 <button class="wardrobe-action wardrobe-bulk" :disabled="!!((saving))" @tap="handlers.toggleSelecting">{{ selecting ? '完成选择' : '批量整理' }}</button>
@@ -164,6 +155,8 @@ const navigationDisabled = computed(() => saving.value || recognizingBatch.value
 <text>{{ screen === 'trash' ? '回收站空空的' : '没有符合条件的衣物' }}</text>
 <text class="muted">{{ screen === 'trash' ? '已删除衣物会在这里保留30天。' : '调整筛选，或为家人添加一件衣物。' }}</text>
 </view>
+<WardrobeLoading v-if="loading && !loadingMore" :title="garments?.length ? '正在更新衣物…' : '正在加载衣物…'"
+  :message="garments?.length ? '' : '马上就好，请稍候'" :skeleton="!garments?.length" />
 <view class="garment-grid">
 <template v-for="(item, index) in garments" :key="item.id">
 <view :class="'garment-card ' + (item?.checked ? 'garment-selected' : '')" :data-id="(item?.id)" @tap="handlers.openGarment">
@@ -178,7 +171,7 @@ const navigationDisabled = computed(() => saving.value || recognizingBatch.value
 </view>
 </template>
 </view>
-<text v-if="loading" class="cloud-loading">正在读取衣橱…</text>
+<WardrobeLoading v-if="loading && loadingMore" title="正在加载更多衣物…" />
 <button v-if="cursor" class="secondary-wide" :disabled="!!((loading))" @tap="handlers.loadMore">加载更多</button>
 <view v-if="screen === 'wardrobe'" class="wardrobe-tools">
 <text class="link" data-screen="trash" @tap="handlers.nav">衣橱回收站 ›</text>
@@ -524,12 +517,6 @@ const navigationDisabled = computed(() => saving.value || recognizingBatch.value
 </view></template>
 <style>
 @import "../../styles/base.css";
-.loading-preview > text { display: block; margin-bottom: 18rpx; }
-.loading-members { display: flex; gap: 16rpx; margin: 28rpx 0; }
-.loading-members > view { width: 105rpx; height: 54rpx; border-radius: 28rpx; background: #e9ede3; }
-.loading-card { padding: 16rpx; border-radius: 22rpx; background: #fffefa; }
-.loading-photo { height: 280rpx; border-radius: 16rpx; background: #ecefe6; }
-.loading-line { width: 65%; height: 24rpx; margin: 20rpx 0 10rpx; border-radius: 8rpx; background: #e5e9de; }
 .cloud-shell { height: 100vh; min-height: 0; display: flex; flex-direction: column; box-sizing: border-box; }
 .cloud-shell .cloud-header { flex-shrink: 0; }
 .cloud-header { height: 100rpx; display: flex; align-items: center; gap: 16rpx; padding: 0 36rpx; font-size: 30rpx; font-weight: 600; }
@@ -590,7 +577,9 @@ button.secondary-wide[disabled] { background: #e8ebe1; color: #6e7965; opacity: 
 .cloud-search .search-submit { flex: none; width: 104rpx; min-width: 0; height: 64rpx; display: flex; align-items: center; justify-content: center; background: #e8eddf; color: #526848; border-radius: 12rpx; font-size: 24rpx; line-height: 1; padding: 0; margin: 0; }
 .cloud-search .link { flex: none; font-size: 24rpx; white-space: nowrap; padding: 18rpx 0; }
 .wardrobe-heading { gap: 16rpx; }
-.wardrobe-heading-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wardrobe-heading-summary { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4rpx; }
+.wardrobe-heading-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wardrobe-count { color: #7b8178; font-size: 22rpx; font-weight: 400; line-height: 1.4; }
 .wardrobe-heading-actions { display: flex; flex: none; align-items: center; gap: 18rpx; }
 .wardrobe-heading-actions .wardrobe-action { flex: none; width: auto; min-width: 168rpx; min-height: 68rpx; display: flex; align-items: center; justify-content: center; padding: 0 18rpx; margin: 0; border-radius: 14rpx; background: #456b53; color: #fff; font-size: 25rpx; font-weight: 600; white-space: nowrap; }
 .cloud-shell .chip-row { flex-wrap: wrap; }

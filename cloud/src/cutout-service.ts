@@ -126,7 +126,6 @@ export function createCutoutService(repo: Repository, provider: CutoutProvider, 
         if ((old.status === 'running' && now() - old.startedAt < 45000) || old.requestId === requestId || input.restart !== true) return { task: old, start: false };
       }
       const day = new Date(now() + 8 * 3600000).toISOString().slice(0, 10), used = currentUser.cutoutDay === day ? currentUser.cutoutCalls || 0 : 0;
-      if (used >= 30) return fail('CUTOUT_DAILY_LIMIT', '今日去背景次数已用完，请明天再试');
       const attempt = hash(randomUUID()), key = `wardrobe-cutouts/v1/${hash(familyId)}/${hash(id)}/${attempt}.png`;
       const task: CutoutTask = { sourceId, requestId, attempt, key, status: 'running', errorCode: '', error: '', startedAt: now(), expiresAt: now() + 6 * 3600000 };
       await unit.put('users', { ...currentUser, cutoutDay: day, cutoutCalls: used + 1, updatedAt: now() });

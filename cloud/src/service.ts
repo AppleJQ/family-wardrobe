@@ -18,7 +18,7 @@ function choice<T extends string>(value: unknown, values: readonly T[]): T {
   if (!values.includes(value as T)) return fail('INVALID_INPUT', '选项无效');
   return value as T;
 }
-const categoryValues: readonly Category[] = ['onepiece', 'top', 'bottom', 'hat'];
+const categoryValues: readonly Category[] = ['onepiece', 'top', 'bottom', 'hat', 'skirt', 'coat'];
 const versionCheck = (actual: number, expected: unknown) => {
   if (actual !== expected) fail('CONFLICT', '衣物或档案已被家人更新，请刷新后重试');
 };

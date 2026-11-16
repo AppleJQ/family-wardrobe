@@ -13,7 +13,7 @@ import { definePage } from '../platform/page-state';
 import { removeFile } from '../platform/files';
 import {getSession} from '../services/session';
 import {isWechat} from '../platform/runtime';
-export default function createController() {
+export default function createController(options: { beforeLeave?: () => Promise<void> | undefined } = {}) {
 const accountId=getSession()?.userId||'';
 
 type Screen = 'wardrobe' | 'outfits' | 'account' | 'upload' | 'detail' | 'trash' | 'locations' | 'outfitEdit' | 'picker' | 'ai';
@@ -31,16 +31,17 @@ const emptyOutfit = { id: '', version: 0, name: '', memberId: '', partial: false
 const batchPhotoState = (entry?: BatchEntry) => ({ imagePath: entry ? entryPhoto(entry) : '',
   cutoutPath: entry?.cutout?.status === 'succeeded' && !entry.cutout.applied && !entry.submittedPatch && entry.status !== 'saved' ? entry.cutout.previewPath : '',
   cutoutRequestId: entry?.cutout?.requestId || '', cutoutVersion: 0 });
-interface HomeSnapshot extends FamilySnapshot { userId: string; garments: {items: WardrobeGarment[]; cursor: string}; locations: Location[] }
-const garmentCache = new Map<string, { familyId: string; at: number; items: ViewGarment[]; cursor: string }>();
+interface HomeSnapshot extends FamilySnapshot { userId: string; garments: {items: WardrobeGarment[]; cursor: string; total?: number}; locations: Location[] }
+const garmentCache = new Map<string, { familyId: string; at: number; items: ViewGarment[]; cursor: string; total: number | null }>();
+const validTotal = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 return definePage({
   data: {
     appName: APP_NAME, entryScreen: 'wardrobe' as 'wardrobe' | 'account',
     statusBarHeight: wx.getWindowInfo().statusBarHeight,
-    ...emptySnapshot, screen: 'wardrobe' as Screen, ready: false, loading: false, saving: false,
+    ...emptySnapshot, screen: 'wardrobe' as Screen, ready: false, loading: false, loadingMore: false, saving: false,
     error: '', syncLabel: '正在连接云端', selectedMember: '', selectedMemberName: '全家', category: 'all',
-    garments: [] as ViewGarment[], cursor: '', listContext: '', selected: null as ViewGarment | null,
+    garments: [] as ViewGarment[], garmentTotal: null as number | null, cursor: '', listContext: '', selected: null as ViewGarment | null,
     form: { ...emptyForm }, formDirty: false, categoryNames, memberNames: [] as string[],
     search: '', filterColor: '', filtersOpen: false,
     selecting: false, selectedIds: [] as string[], locations: [] as Location[], locationNames: ['未指定位置'], locationIds: [''],
@@ -95,14 +96,14 @@ return definePage({
     if (this.data.exportPath) { try { void removeFile(this.data.exportPath); } catch { /* Already removed. */ } }
     this.clearCutout();
     loadGeneration++; detailGeneration++; scopeEpoch++; exportCancelled = true;
-    this.setData({ replaceBatchIndex: -1, recognizingBatch: false, recognitionPending: false });
+    this.setData({ replaceBatchIndex: -1, recognizingBatch: false, recognitionPending: false, garmentTotal: null, loadingMore: false });
     this.setData({ ...emptySnapshot, loading: false, saving: false, garments: [], selected: null, cursor: '', selectedMember: '', selectedMemberName: '全家', memberNames: [], imagePath: '', inviteToken: '', inviteId: '', inviteInput: '', invitePreview: '', screen: 'wardrobe', formDirty: false, form: { ...emptyForm }, search: '', filterColor: '', category: 'all', selectedIds: [], selecting: false, locations: [], locationNames: ['未指定位置'], locationIds: [''], batch: [], batchIndex: -1, batchProgress: '', outfits: [], outfitCursor: '', outfitForm: { ...emptyOutfit }, outfitMemberName: '', suggestionCategory: '', outfitPicked: [], outfitCandidates: [], candidateCursor: '', pickedIds: [], aiStatus: null, aiTask: null, aiHistory: [], aiCursor: '', aiBusy: false, pendingAi: null, recommendations: [], aiMemberIndex: 0, aiOccasion: '', aiSeason: '', lockedIds: [], lockedNames: '', lockedGarments: [], exporting: false, exportPath: '', exportCount: 0, exportBytes: 0, cutoutPath: '', cutoutRequestId: '', cutoutVersion: 0, showPrivacy: false, error: '' });
     this.setData({ screen: this.data.entryScreen });
   },
   async bootstrap() {
     if (this.data.loading) return;
     const scope = this.scope();
-    this.setData({ loading: true, error: '' });
+    this.setData({ loading: true, loadingMore: false, error: '' });
     try {
       const snapshot = await call<FamilySnapshot | HomeSnapshot>('bootstrapUser', this.data.screen === 'account' ? 'bootstrap' : 'home');
       if (!this.active(scope)) return;
@@ -112,8 +113,8 @@ return definePage({
       }
       this.applySnapshot(snapshot);
       this.applyLocations('locations' in snapshot ? snapshot.locations : []);
-      const garments = 'garments' in snapshot ? snapshot.garments : { items: [], cursor: '' };
-      this.setData({ ready: true, garments: garments.items.map(viewGarment), cursor: garments.cursor, listContext: this.garmentContext(), syncLabel: snapshot.family ? '已连接云端' : '尚未加入家庭' });
+      const garments = 'garments' in snapshot ? snapshot.garments : { items: [], cursor: '', total: 0 };
+      this.setData({ ready: true, garments: garments.items.map(viewGarment), garmentTotal: validTotal(garments.total), cursor: garments.cursor, listContext: this.garmentContext(), syncLabel: snapshot.family ? '已连接云端' : '尚未加入家庭' });
       this.cacheGarments();
     } catch (error) { this.setData({ error: error instanceof Error ? error.message : '连接失败', syncLabel: '连接失败' }); }
     finally { if (!disposed) this.setData({ loading: false }); }
@@ -138,7 +139,7 @@ return definePage({
     const detailRequest = ++detailGeneration;
     const scope = this.scope();
     const generation = ++loadGeneration;
-    this.setData({ loading: true, error: '', syncLabel: '正在同步' });
+    this.setData({ loading: true, loadingMore: false, error: '', syncLabel: '正在同步' });
     if (this.data.screen === 'wardrobe') {
       const context = this.garmentContext();
       try {
@@ -151,7 +152,7 @@ return definePage({
           this.setData({ garments: [], cursor: '', listContext: '', loading: false });
           await this.loadGarments(false); return;
         }
-        this.setData({ garments: home.garments.items.map(g => ({ ...viewGarment(g), checked: this.data.selectedIds.includes(g.id) })), cursor: home.garments.cursor,
+        this.setData({ garments: home.garments.items.map(g => ({ ...viewGarment(g), checked: this.data.selectedIds.includes(g.id) })), garmentTotal: validTotal(home.garments.total), cursor: home.garments.cursor,
           listContext: this.garmentContext(), syncLabel: `已同步 · ${new Date().toLocaleTimeString().slice(0, 5)}` });
         this.cacheGarments();
       } catch (error) { if (this.active(scope) && generation === loadGeneration) await this.report(error); }
@@ -185,17 +186,17 @@ return definePage({
     const generation = ++loadGeneration;
     const scope = this.scope();
     const context = this.garmentContext();
-    this.setData({ loading: true, error: '' });
+    this.setData({ loading: true, loadingMore: more, error: '', ...(!more && this.data.listContext !== context ? { garments: [], cursor: '', garmentTotal: null } : {}) });
     try {
-      const page = await wardrobe<{ items: WardrobeGarment[]; cursor: string }>(this.data.screen === 'trash' ? 'trash' : 'list', {
+      const page = await wardrobe<{ items: WardrobeGarment[]; cursor: string; total?: number }>(this.data.screen === 'trash' ? 'trash' : 'list', {
         ...this.garmentFilters(), cursor: more ? this.data.cursor : undefined,
       });
       if (generation !== loadGeneration || !this.active(scope) || context !== this.garmentContext()) return;
       const rows = page.items.map(g => ({ ...viewGarment(g), checked: this.data.selectedIds.includes(g.id) }));
-      this.setData({ garments: more ? [...this.data.garments, ...rows] : rows, cursor: page.cursor, listContext: context, syncLabel: `已同步 · ${new Date().toLocaleTimeString().slice(0, 5)}` });
+      this.setData({ garments: more ? [...this.data.garments, ...rows] : rows, garmentTotal: validTotal(page.total), cursor: page.cursor, listContext: context, syncLabel: `已同步 · ${new Date().toLocaleTimeString().slice(0, 5)}` });
       this.cacheGarments();
     } catch (error) { if (generation === loadGeneration && this.active(scope) && context === this.garmentContext()) { this.setData({ loading: false }); await this.report(error); } }
-    finally { if (generation === loadGeneration && this.active(scope)) this.setData({ loading: false }); }
+    finally { if (generation === loadGeneration && this.active(scope)) this.setData({ loading: false, loadingMore: false }); }
   },
   loadMore() { this.loadGarments(true); },
   garmentFilters(): Record<string, unknown> {
@@ -208,7 +209,7 @@ return definePage({
     const key = this.garmentContext();
     if (this.data.listContext !== key) return;
     garmentCache.delete(key);
-    garmentCache.set(key, {familyId: this.data.family.id, at: Date.now(), items: this.data.garments.map((g: ViewGarment) => ({...g, checked: false})), cursor: this.data.cursor});
+    garmentCache.set(key, {familyId: this.data.family.id, at: Date.now(), items: this.data.garments.map((g: ViewGarment) => ({...g, checked: false})), cursor: this.data.cursor, total: this.data.garmentTotal});
     if (garmentCache.size > 6) garmentCache.delete(garmentCache.keys().next().value!);
   },
   garmentContext(): string {
@@ -234,11 +235,11 @@ return definePage({
     this.clearCutout();
     if (screen === 'account' || screen === 'wardrobe') this.setData({ entryScreen: screen });
     if (screen === 'trash' && this.data.screen !== 'trash') this.setData({ selectedMember: '', selectedMemberName: '全家', category: 'all', search: '', filterColor: '' });
-    this.setData({ screen, loading: false, selected: null, error: '', aiTask: null, cutoutPath: '', cutoutRequestId: '', cutoutVersion: 0, selecting: false, selectedIds: [] });
+    this.setData({ screen, loading: false, loadingMore: false, selected: null, error: '', aiTask: null, cutoutPath: '', cutoutRequestId: '', cutoutVersion: 0, selecting: false, selectedIds: [] });
     if (screen === 'wardrobe' || screen === 'trash') {
       const cached = garmentCache.get(this.garmentContext());
       const fresh = cached && cached.familyId === this.data.family?.id && Date.now() - cached.at < 30000;
-      this.setData({ garments: fresh ? cached.items : [], cursor: fresh ? cached.cursor : '', listContext: fresh ? this.garmentContext() : '' });
+      this.setData({ garments: fresh ? cached.items : [], garmentTotal: fresh ? cached.total : null, cursor: fresh ? cached.cursor : '', listContext: fresh ? this.garmentContext() : '' });
     }
     if (screen === 'outfits') await this.loadOutfits(false);
     if (screen === 'trash') { this.resetSelection(); await this.loadGarments(false); }
@@ -246,6 +247,26 @@ return definePage({
     if (screen === 'ai') await this.loadAiHistory(false);
     if (screen === 'wardrobe' && this.data.family) await this.refresh();
     if (screen === 'account' && this.data.family) await this.refresh();
+  },
+  backScreen(): Screen | undefined {
+    const parents: Partial<Record<Screen, Screen>> = {
+      detail: 'wardrobe', upload: 'wardrobe', trash: 'wardrobe', locations: 'account',
+      outfits: 'wardrobe', outfitEdit: 'outfits', ai: 'outfits',
+      picker: this.data.pickerReturn === 'ai' ? 'ai' : 'outfitEdit',
+    };
+    return parents[this.data.screen];
+  },
+  async back() {
+    if (this.data.saving || this.data.recognizingBatch || this.data.exporting || this.data.aiBusy) {
+      toast('请等待当前操作完成'); return;
+    }
+    const screen = this.backScreen();
+    if (screen) await this.nav({ currentTarget: { dataset: { screen } } } as unknown as WechatMiniprogram.TouchEvent);
+  },
+  handleBack(): boolean {
+    if (!this.backScreen() && !this.data.saving && !this.data.recognizingBatch && !this.data.exporting && !this.data.aiBusy) return false;
+    void this.back();
+    return true;
   },
   goHome() {
     if (this.data.saving || this.data.recognizingBatch || this.data.exporting || this.data.aiBusy) return;
@@ -255,7 +276,8 @@ return definePage({
     }
     this.returnHome();
   },
-  returnHome() {
+  async returnHome() {
+    await options.beforeLeave?.();
     const pages = getCurrentPages();
     const homeIndex = pages.findIndex(page => page.route === APP_ROUTES.home.slice(1));
     if (homeIndex >= 0 && homeIndex < pages.length - 1) wx.navigateBack({ delta: pages.length - 1 - homeIndex });
@@ -509,10 +531,12 @@ return definePage({
       if (saved?.id && this.data.listContext === this.garmentContext()) {
         const updated = viewGarment({ ...saved, image: selected.image });
         const search = this.data.search.trim().toLocaleLowerCase(), color = this.data.filterColor.trim();
-        const matches = (!this.data.selectedMember || updated.memberId === this.data.selectedMember)
-          && (this.data.category === 'all' || updated.category === this.data.category)
-          && (!color || updated.color === color) && (!search || `${updated.name}\n${updated.notes}`.toLocaleLowerCase().includes(search));
-        this.setData({ garments: this.data.garments.flatMap((row: ViewGarment) => row.id === saved.id ? matches ? [{ ...updated, checked: false }] : [] : [row]) });
+        const matches = (item: WardrobeGarment) => (!this.data.selectedMember || item.memberId === this.data.selectedMember)
+          && (this.data.category === 'all' || item.category === this.data.category)
+          && (!color || item.color === color) && (!search || `${item.name}\n${item.notes}`.toLocaleLowerCase().includes(search));
+        const included = matches(updated);
+        const garmentTotal = this.data.garmentTotal === null ? null : Math.max(0, this.data.garmentTotal + Number(included) - Number(matches(selected)));
+        this.setData({ garments: this.data.garments.flatMap((row: ViewGarment) => row.id === saved.id ? included ? [{ ...updated, checked: false }] : [] : [row]), garmentTotal });
         this.cacheGarments(); usedExistingList = true;
       }
     });

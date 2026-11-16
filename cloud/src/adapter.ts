@@ -8,6 +8,7 @@ interface NativeDocument {
   set(input: { data: Record<string, unknown> }): Promise<unknown>;
 }
 interface NativeQuery {
+  count(): Promise<{ total: number }>;
   orderBy(field: string, direction: string): NativeQuery;
   limit(limit: number): NativeQuery;
   get(): Promise<{ data: unknown[] }>;
@@ -41,25 +42,31 @@ function unit(native: NativeUnit, serialize = false): Unit {
 export function createRepository(): Repository {
   const db = cloud.database();
   const native = db as unknown as NativeUnit;
+  function query<K extends Collection>(collection: K, filter: Partial<Entities[K]>, options: ListOptions) {
+    const and: unknown[] = [filter];
+    if (options.before) and.push(db.command.or([
+      { createdAt: db.command.lt(options.before.createdAt) },
+      { createdAt: options.before.createdAt, _id: db.command.lt(options.before.id) },
+    ]));
+    if (options.expiresBefore !== undefined) and.push({ uploadExpiresAt: db.command.lte(options.expiresBefore) });
+    if (options.deletedBefore !== undefined) and.push({ deletedAt: db.command.lte(options.deletedBefore) });
+    if (options.excludeRetired) and.push({ wearStatus: db.command.neq('retired') });
+    if (options.search) {
+      const regexp = db.RegExp({ regexp: options.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), options: 'i' });
+      and.push(db.command.or([{ name: regexp }, { notes: regexp }]));
+    }
+    return native.collection(collection).where(and.length > 1 ? db.command.and(and) : filter);
+  }
   return {
     ...unit(native),
     transaction: <T>(work: (u: Unit) => Promise<T>): Promise<T> => db.runTransaction((tx: NativeUnit) => work(unit(tx, true))),
     async list<K extends Collection>(collection: K, filter: Partial<Entities[K]>, options: ListOptions = {}) {
-      const and: unknown[] = [filter];
-      if (options.before) and.push(db.command.or([
-        { createdAt: db.command.lt(options.before.createdAt) },
-        { createdAt: options.before.createdAt, _id: db.command.lt(options.before.id) },
-      ]));
-      if (options.expiresBefore !== undefined) and.push({ uploadExpiresAt: db.command.lte(options.expiresBefore) });
-      if (options.deletedBefore !== undefined) and.push({ deletedAt: db.command.lte(options.deletedBefore) });
-      if (options.excludeRetired) and.push({ wearStatus: db.command.neq('retired') });
-      if (options.search) {
-        const regexp = db.RegExp({ regexp: options.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), options: 'i' });
-        and.push(db.command.or([{ name: regexp }, { notes: regexp }]));
-      }
-      const where = and.length > 1 ? db.command.and(and) : filter;
-      const { data } = await native.collection(collection).where(where).orderBy('createdAt', 'desc').orderBy('_id', 'desc').limit(options.limit || 100).get();
+      const { data } = await query(collection, filter, options).orderBy('createdAt', 'desc').orderBy('_id', 'desc').limit(options.limit || 100).get();
       return data as Entities[K][];
+    },
+    async count<K extends Collection>(collection: K, filter: Partial<Entities[K]>, options: Omit<ListOptions, 'before' | 'limit'> = {}) {
+      const { total } = await query(collection, filter, options).count();
+      return total;
     },
   };
 }

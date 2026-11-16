@@ -4,4 +4,5 @@ export const APP_ROUTES = {
   wardrobe: '/pages/cloud/index?section=wardrobe',
   family: '/pages/cloud/index?section=account',
   notebook: '/pages/notebook/index',
+  recipes: '/pages/recipes/index',
 };

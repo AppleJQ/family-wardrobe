@@ -1,0 +1,2 @@
+<template><view class="recipe-privacy"><text>家庭菜谱与买菜清单由同一家庭的有效家人共同查看和维护，与家庭记事分别保存。菜名、做法、食材、调料、成员饮食偏好、截图和菜品照片会保存到服务端；请勿上传与菜谱无关的私人资料。</text><text>只有你主动点击生成、整理或推荐时，服务端才将本次文字、所选截图、菜谱和所选成员的饮食偏好发给智能服务。结果先供你核对和编辑，不会自动新增菜谱或买菜清单。</text><text>尚未确认的文字和请求草稿保存在当前账号及家庭对应的设备存储；选中的照片为支持截图整理会先私有上传。删除菜谱或移除图片后，不再从该菜谱展示，但目前会保留私有图片对象，以免误删其他菜谱引用的附件。</text></view></template>
+<style scoped>.recipe-privacy>text{display:block;line-height:1.9;font-size:27rpx;margin-bottom:28rpx;}</style>

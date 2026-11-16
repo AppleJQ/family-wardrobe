@@ -5,7 +5,7 @@ import { BusinessError } from './service';
 
 const DAY = 86400000;
 const RETENTION = 30 * DAY;
-const CATEGORIES: Category[] = ['onepiece', 'top', 'bottom', 'hat'];
+const CATEGORIES: Category[] = ['onepiece', 'top', 'bottom', 'hat', 'skirt', 'coat'];
 const WEAR_STATUSES: WearStatus[] = ['wearable', 'laundry', 'storage', 'retired'];
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const fail = (code: string, message: string): never => { throw new BusinessError(code, message); };
@@ -124,7 +124,7 @@ export function createWardrobeService(repo: Repository, storage: ImageStorage, n
     await auth(repo, userId, familyId);
     return items.map(item => garmentView(item, urls[item.imageFileId] || ''));
   }
-  async function readGarmentPage(familyId: string, input: Input, deleted = false) {
+  async function readGarmentPage(familyId: string, input: Input, deleted = false, includeTotal = true) {
     const filter: Partial<Garment> = { familyId, status: deleted ? 'deleted' : 'active' };
     if (input.memberId) { filter.memberId = text(input.memberId); await member(repo, familyId, filter.memberId); }
     if (input.category && input.category !== 'all') {
@@ -137,25 +137,34 @@ export function createWardrobeService(repo: Repository, storage: ImageStorage, n
     }
     for (const key of ['color', 'season', 'location', 'locationId'] as const) if (input[key]) filter[key] = text(input[key], 100);
     const search = text(input.search, 100, true).toLocaleLowerCase();
-    const limit = pageSize(input.limit), matches: Garment[] = [];
-    const batchSize = limit + 1;
-    let before = cursor(input.cursor);
-    // The adapter applies search before cursor/limit. The extra predicate
-    // also supports older repository implementations without dropping matches.
-    while (matches.length <= limit) {
-      const rows = await repo.list('garments', filter, { before, limit: batchSize, search });
-      matches.push(...rows.filter(row => !search || `${row.name}\n${row.notes}`.toLocaleLowerCase().includes(search)));
-      if (rows.length < batchSize) break;
-      const last = rows[rows.length - 1]; before = { createdAt: last.createdAt, id: last._id };
+    const limit = pageSize(input.limit), before = cursor(input.cursor);
+    const accepts = (row: Garment) => !search || `${row.name}\n${row.notes}`.toLocaleLowerCase().includes(search);
+    async function readPage() {
+      const matches: Garment[] = [], batchSize = limit + 1;
+      let position = before;
+      // Keep filtering for repositories that do not implement database search.
+      while (matches.length <= limit) {
+        const rows = await repo.list('garments', filter, { before: position, limit: batchSize, search });
+        matches.push(...rows.filter(accepts));
+        if (rows.length < batchSize) break;
+        const last = rows[rows.length - 1]; position = { createdAt: last.createdAt, id: last._id };
+      }
+      const page = matches.slice(0, limit), last = page[page.length - 1];
+      return { page, cursor: matches.length > limit && last ? encode(last) : '' };
     }
-    const page = matches.slice(0, limit), last = page[page.length - 1];
-    return { page, cursor: matches.length > limit && last ? encode(last) : '' };
+    async function count() {
+      if (!includeTotal) return undefined;
+      if (repo.count) return repo.count('garments', filter, { search });
+      return (await all(repo, 'garments', filter)).filter(accepts).length;
+    }
+    const [result, total] = await Promise.all([readPage(), count()]);
+    return { ...result, ...(total === undefined ? {} : { total }) };
   }
   async function garmentPage(userId: string, input: Input, deleted = false, exporting = false) {
     const scope = await auth(repo, userId);
-    const { page, cursor } = await readGarmentPage(scope.familyId, input, deleted);
+    const { page, cursor, total } = await readGarmentPage(scope.familyId, input, deleted, !exporting);
     const items = await sign(userId, scope.familyId, page);
-    const result = { items, cursor };
+    const result = { items, cursor, ...(total === undefined ? {} : { total }) };
     if (!exporting) return result;
     const [members, locations] = await Promise.all([all(repo, 'family_members', { familyId: scope.familyId, status: 'active' }), all(repo, 'locations', { familyId: scope.familyId, status: 'active' })]);
     await auth(repo, userId, scope.familyId);
@@ -167,7 +176,7 @@ export function createWardrobeService(repo: Repository, storage: ImageStorage, n
   async function home(userId: string, input: Input, knownUser?: User) {
     const user = knownUser || await repo.get('users', userId);
     if (!user || user.status !== 'active') return fail('UNAUTHENTICATED', '请重新进入小程序');
-    if (!user.activeFamilyId) return { userId, family: null, members: [], accounts: [], garments: { items: [], cursor: '' }, locations: [] };
+    if (!user.activeFamilyId) return { userId, family: null, members: [], accounts: [], garments: { items: [], cursor: '', total: 0 }, locations: [] };
     const scope = await auth(repo, userId, '', user);
     const [members, memberships, locations, garments] = await Promise.all([
       all(repo, 'family_members', { familyId: scope.familyId, status: 'active' }),
@@ -184,7 +193,7 @@ export function createWardrobeService(repo: Repository, storage: ImageStorage, n
       userId, family: { id: fresh.familyId, name: fresh.family.name, role: fresh.membership.role },
       members: members.sort((a, b) => a.sortOrder - b.sortOrder).map(item => ({ id: item._id, name: item.name, version: item.version })),
       accounts: memberships.map(item => ({ userId: item.userId, role: item.role, isSelf: item.userId === userId, label: item.role === 'owner' ? '家庭管理员' : `家人 ${item.userId.slice(-4)}` })),
-      garments: { items: garments.page.map(item => garmentView(item, urls[item.imageFileId] || '')), cursor: garments.cursor },
+      garments: { items: garments.page.map(item => garmentView(item, urls[item.imageFileId] || '')), cursor: garments.cursor, total: garments.total },
       locations: locations.map(locationView),
     };
   }

@@ -37,7 +37,7 @@ async function backInCycle(){const stillCurrent=c.captureScope();if(await before
 async function handleBack():Promise<boolean>{const stillCurrent=c.captureScope(),hadSheet=!!sheet.value;if(!await beforeLeave()||!stillCurrent())return true;if(hadSheet)return true;if(view.value!=='calendar'){view.value=view.value==='ai'||view.value==='history'?'analysis':'calendar';return true;}return false;}
 async function openSettingsHistory(){const stillCurrent=c.captureScope();if(await closeSheet()&&stillCurrent())view.value='history';}
 async function addFromSettings(){const stillCurrent=c.captureScope();if(await closeSheet()&&stillCurrent())openPeriod();}
-defineExpose({beforeLeave,handleBack,busy,view,pause:c.pause,resume:c.resume});
+defineExpose({beforeLeave,handleBack,busy,view,sheet,pause:c.pause,resume:c.resume});
 onUnmounted(c.dispose);
 </script>
 <template>

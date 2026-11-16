@@ -14,7 +14,7 @@ export interface AiTask {
 }
 
 export interface AiStatus {
-  configured: boolean; dailyLimit: number; dailyUsed: number;
+  configured: boolean; dailyLimit: number | null; dailyUsed: number;
   usage: { promptTokens: number; completionTokens: number; cachedTokens: number };
   usageScope: 'current_family'; capabilities: string[];
 }

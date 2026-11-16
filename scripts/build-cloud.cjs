@@ -4,11 +4,13 @@ const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 execFileSync(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'), '-p', path.join(root, 'cloud/tsconfig.json')], { stdio: 'inherit' });
 const output = path.join(root, '.cloudbuild');
-const groups = ['bootstrapUser', 'families', 'familyInvites', 'members', 'garments', 'cleanupUploads', 'ai', 'wardrobe', 'cutout', 'multiPlatformApi', 'notebook', 'notebookReminders', 'notebookCleanup'];
+const groups = ['bootstrapUser', 'families', 'familyInvites', 'members', 'garments', 'cleanupUploads', 'ai', 'wardrobe', 'cutout', 'multiPlatformApi', 'notebook', 'notebookReminders', 'notebookCleanup', 'recipes'];
 for (const name of groups) {
   const dir = path.join(output, name);
   fs.mkdirSync(dir, { recursive: true });
   const files = ['model.js', 'identity.js', 'service.js', 'adapter.js', 'runtime.js', 'cleanup.js', 'image.js', 'wardrobe-service.js', 'wardrobe-runtime.js', 'performance.js'];
+  if (name === 'recipes' || name === 'multiPlatformApi') files.push('recipe-model.js', 'recipe-core.js', 'recipe-access.js', 'recipe-assets.js', 'recipe-service.js', 'recipe-ai.js', 'deepseek.js');
+  if (name === 'recipes') files.push('recipes-runtime.js');
   if (name === 'ai') files.push('ai-runtime.js', 'ai-service.js', 'deepseek.js');
   if (['notebook', 'multiPlatformApi', 'notebookReminders', 'notebookCleanup'].includes(name)) files.push('notebook-participants.js');
   if (['notebook', 'multiPlatformApi', 'notebookReminders', 'notebookCleanup'].includes(name)) files.push('notebook-notification-model.js');
@@ -22,6 +24,7 @@ for (const name of groups) {
   if (name === 'multiPlatformApi') files.push('app-update.js', 'auth-service.js', 'gateway.js', 'multi-platform-runtime.js', 'ai-service.js', 'deepseek.js', 'cutout-service.js', 'ci-cutout.js', 'photo-cutout-service.js');
   for (const file of files) fs.copyFileSync(path.join(root, '.tmp/cloud-compiled', file), path.join(dir, file));
   const entry = name === 'cleanupUploads' ? "exports.main = require('./cleanup').cleanup;\n"
+    : name === 'recipes' ? "exports.main = require('./recipes-runtime').invokeRecipes;\n"
     : name === 'notebook' ? "exports.main = require('./notebook-runtime').invokeNotebook;\n"
     : name === 'notebookReminders' ? "exports.main = require('./notebook-reminder-runtime').invokeNotebookReminders;\n"
     : name === 'notebookCleanup' ? "exports.main = require('./notebook-cleanup-runtime').invokeNotebookCleanup;\n"

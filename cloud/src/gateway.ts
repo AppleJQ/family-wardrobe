@@ -8,6 +8,9 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const fail = (code: string, message: string): never => { throw new BusinessError(code, message); };
 const actions: Record<string, readonly string[]> = {
   updates: ['check'],
+  recipes: ['home', 'list', 'get', 'create', 'update', 'delete', 'images.upload', 'images.get', 'preferences.save',
+    'shopping.list', 'shopping.get', 'shopping.create', 'shopping.update', 'shopping.delete', 'shopping.toggle',
+    'ai.generate', 'ai.import', 'ai.recommend', 'ai.get'],
   notebook: ['home', 'list', 'get', 'create', 'update', 'delete', 'restore', 'purge', 'toggle', 'copy',
     'images.upload', 'images.get', 'ai.parse', 'ai.query', 'ai.get', 'profile.link', 'reminders.subscribe',
     'reminders.device.register', 'reminders.device.unregister', 'reminders.preference', 'reminders.status',

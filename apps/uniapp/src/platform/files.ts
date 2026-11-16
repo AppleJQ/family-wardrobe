@@ -13,7 +13,7 @@ function browserDb(): Promise<IDBDatabase> {
     const request = indexedDB.open('family-home-private-files', 1);
     request.onupgradeneeded = () => request.result.createObjectStore('files');
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(new Error('无法打开照片草稿存储，请允许网站存储后重试'));
+    request.onerror = () => { database = undefined; reject(new Error('无法打开照片草稿存储，请允许网站存储后重试')); };
   });
 }
 export function initFiles(): Promise<void> {
@@ -26,7 +26,7 @@ export function initFiles(): Promise<void> {
       cursor.onerror = () => reject(cursor.error);
     });
     // #endif
-  })();
+  })().catch(error => { initialized = undefined; throw error; });
 }
 export function displayPath(path: string | undefined): string { return path ? browserUrls.get(path) || path : ''; }
 export function localPath(name: string): string {

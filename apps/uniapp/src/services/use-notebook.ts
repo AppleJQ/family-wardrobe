@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue';
-import { onLoad, onShow, onHide, onUnload, onBackPress } from '@dcloudio/uni-app';
+import { onLoad, onShow, onHide, onUnload } from '@dcloudio/uni-app';
 import { notebook, type NotebookEntry, type NotebookHome, type NotebookWrite, type NotebookKind, type NotebookAiResult, type NotebookImage, type NotebookDraft } from './notebook';
 import { getSession, requireLogin } from './session';
 import { isWechat } from '../platform/runtime';
@@ -216,6 +216,13 @@ export function useNotebook() {
   onShow(()=>{if(initialShow){initialShow=false;return;}void refresh();});
   onHide(()=>{scope.invalidate();loading.value=false;});
   onUnload(()=>{disposed=true;scope.invalidate();clearShared();});
-  onBackPress(()=>{if(busy.value){uni.showToast({title:'请等待当前操作完成',icon:'none'});return true;}if(editor.value){void closeEditor();return true;}if(selected.value||showTrash.value||showAi.value){selected.value=null;showTrash.value=false;showAi.value=false;return true;}return false;});
-  return {snapshot,entries,active,lists,notes,members,accounts,tab,selectedDate,weekend,personFilter,noteFilter,query,loading,busy,error,initialized,editor,selected,showTrash,trash,showAi,aiText,aiMode,aiResult,aiRequest,name,memberName,refresh,openEntry,startEditor,saveEditor,closeEditor,createLinkedList,toggleItem,copyList,remove,loadTrash,restore,purge,chooseImages,linkSelf,runAi,resetAi,subscribe,report};
+  async function handleBack(): Promise<boolean> {
+    if(busy.value){uni.showToast({title:'请等待当前操作完成',icon:'none'});return true;}
+    if(editor.value){await closeEditor();return true;}
+    if(showTrash.value){showTrash.value=false;return true;}
+    if(showAi.value){showAi.value=false;return true;}
+    if(selected.value){selected.value=null;return true;}
+    return false;
+  }
+  return {snapshot,entries,active,lists,notes,members,accounts,tab,selectedDate,weekend,personFilter,noteFilter,query,loading,busy,error,initialized,editor,selected,showTrash,trash,showAi,aiText,aiMode,aiResult,aiRequest,name,memberName,refresh,openEntry,startEditor,saveEditor,closeEditor,createLinkedList,toggleItem,copyList,remove,loadTrash,restore,purge,chooseImages,linkSelf,runAi,resetAi,subscribe,report,handleBack};
 }

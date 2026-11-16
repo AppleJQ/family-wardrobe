@@ -13,12 +13,17 @@ import { checkAndroidUpdate } from './app-update';
 import { createNotebookService } from './notebook-service';
 import { readNotebookWechatConfig } from './notebook-reminders';
 import { createGetuiClient, readGetuiConfig } from './getui';
+import { createRecipeService } from './recipe-service';
+import { createRecipeAi } from './recipe-ai';
 
 cloud.init({ env: 'wardrobe-dev-cloude-d5bv128b6099' });
 const repo = createRepository(), storage = createStorage(), business = createService(repo, storage);
+const recipeProvider = createDeepSeekClient({ apiKey: process.env.DEEPSEEK_API_KEY });
+const recipes = createRecipeService(repo, storage, { aiAvailable: recipeProvider.configured });
+const recipeAi = createRecipeAi(repo, storage, { provider: recipeProvider, dailyLimit: Number(process.env.RECIPE_AI_DAILY_LIMIT || 30) });
 const ai = createAiService(repo, createDeepSeekClient({ apiKey: process.env.DEEPSEEK_API_KEY }), async fileID => {
   const result = await cloud.downloadFile({ fileID }); return result.fileContent;
-}, { dailyLimit: Number(process.env.AI_DAILY_LIMIT || 30) });
+});
 const provider = createCiCutout({ bucket: 'family-wardrobe-cutout-1306311302', region: 'ap-shanghai', credentials: () => ({
   secretId: process.env.TENCENTCLOUD_SECRETID || '', secretKey: process.env.TENCENTCLOUD_SECRETKEY || '', token: process.env.TENCENTCLOUD_SESSIONTOKEN,
 }) });
@@ -41,6 +46,7 @@ const gateway = createGateway({
     return { openid: context.OPENID || '', appid: context.APPID || '', source: context.SOURCE || '' };
   },
   dispatch: (group, input, identity) => {
+    if (group === 'recipes') return String(input.action).startsWith('ai.') ? recipeAi.handle(input, identity) : recipes.handle(input, identity);
     if (group === 'notebook') return notebook.handle(input, identity);
     if (group === 'ai') return ai(input, identity);
     if (group === 'cutout') return (['getPhoto', 'processPhoto'].includes(String(input.action)) ? photoCutout : cutout)(input, identity);

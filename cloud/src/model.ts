@@ -1,6 +1,7 @@
 import type { NotebookRecord, NotebookAsset, NotebookAiRequest, NotebookReminderSubscription, NotebookReminderDelivery, NotebookReminderScan, NotebookCleanupScan } from './notebook-model';
 import type { CycleProfileRecord, CycleAiRequest, CycleMutationReceipt } from './cycle-model';
 import type { NotebookPushDevice, NotebookReminderPreference, NotebookAndroidDelivery } from './notebook-notification-model';
+import type { RecipeRecord, RecipePreferenceRecord, RecipeShoppingRecord, RecipeAssetRecord, RecipeAiRecord } from './recipe-model';
 export interface Base { _id: string; createdAt: number; updatedAt: number }
 export interface User extends Base {
   _openid: string; activeFamilyId: string; status: 'active' | 'blocked'; lastLoginAt: number;
@@ -10,6 +11,7 @@ export interface User extends Base {
   cutoutDay?: string; cutoutCalls?: number;
   notebookAiDay?: string; notebookAiCalls?: number; notebookFence?: number;
   cycleAiDay?: string; cycleAiCalls?: number;
+  recipeAiDay?: string; recipeAiCalls?: number;
   photoCutouts?: PhotoCutoutTask[];
 }
 // Server-only credentials/session records. Never expose these collections to clients.
@@ -30,7 +32,7 @@ export interface Member extends Base {
   familyId: string; name: string; linkedUserId: string | null; sortOrder: number; status: 'active';
   createdBy: string; updatedBy: string; version: number;
 }
-export type Category = 'onepiece' | 'top' | 'bottom' | 'hat';
+export type Category = 'onepiece' | 'top' | 'bottom' | 'hat' | 'skirt' | 'coat';
 export type WearStatus = 'wearable' | 'laundry' | 'storage' | 'retired';
 export interface Garment extends Base {
   familyId: string; memberId: string; name: string; category: Category; wearStatus: WearStatus;
@@ -90,6 +92,8 @@ export interface Entities {
   notebook_cleanup_scans: NotebookCleanupScan;
   cycle_profiles: CycleProfileRecord; cycle_ai_requests: CycleAiRequest;
   cycle_mutations: CycleMutationReceipt;
+  recipes: RecipeRecord; recipe_preferences: RecipePreferenceRecord;
+  recipe_shopping_lists: RecipeShoppingRecord; recipe_assets: RecipeAssetRecord; recipe_ai_requests: RecipeAiRecord;
 }
 export type Collection = keyof Entities;
 export interface ListOptions {
@@ -103,6 +107,7 @@ export interface Unit {
 export interface Repository extends Unit {
   transaction<T>(work: (unit: Unit) => Promise<T>): Promise<T>;
   list<K extends Collection>(collection: K, filter: Partial<Entities[K]>, options?: ListOptions): Promise<Entities[K][]>;
+  count?<K extends Collection>(collection: K, filter: Partial<Entities[K]>, options?: Omit<ListOptions, 'before' | 'limit'>): Promise<number>;
 }
 export interface ImageStorage {
   download?(fileId: string): Promise<Buffer>;

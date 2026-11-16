@@ -10,7 +10,7 @@ const service = createAiService(createRepository(), createDeepSeekClient({ apiKe
   async fileID => {
     const result = await cloud.downloadFile({ fileID });
     return result.fileContent;
-  }, { dailyLimit: Number(process.env.AI_DAILY_LIMIT || 30) });
+  });
 
 export async function invokeAi(event: Input) {
   try {

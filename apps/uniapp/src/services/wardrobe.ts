@@ -8,8 +8,8 @@ export interface Outfit {
   garments: Array<WardrobeGarment & { available: boolean; currentVersion: number | null }>;
 }
 export interface VersionRef { id: string; version: number }
-export const categories: CloudGarment['category'][] = ['onepiece', 'top', 'bottom', 'hat'];
-export const categoryNames = ['整装', '上衣', '裤子', '帽子'];
+export const categories: CloudGarment['category'][] = ['onepiece', 'top', 'bottom', 'hat', 'skirt', 'coat'];
+export const categoryNames = ['整装', '上衣', '裤子', '帽子', '裙子', '外套'];
 export const emptyForm = { name: '', categoryIndex: 0, memberIndex: 0, color: '', season: '', material: '', location: '', locationId: '', notes: '' };
 export type GarmentForm = typeof emptyForm;
 export const wardrobe = <T>(action: string, input: Record<string, unknown> = {}) => call<T>('wardrobe', action, input);
