@@ -32,6 +32,13 @@
 .nb-day.weekend{background:#eaf0e6}
 .nb-day.chosen{background:#456b53;color:#fffefa}
 .nb-date-dot{position:absolute;bottom:-3rpx;font-size:30rpx;line-height:1}
+.nb-date-cake{position:absolute;right:0;bottom:-2rpx;font-size:20rpx;line-height:1}
+.nb-day-heading{flex-wrap:wrap;gap:4rpx 16rpx}
+.nb-day-actions{gap:20rpx;margin-left:auto}
+.nb-event-card.birthday{background:#fff5e9;border-color:#ecdcc6}
+.nb-birthday-calendars{display:flex;gap:42rpx;color:#283d31;font-size:27rpx}
+.nb-birthday-calendars label{display:flex;align-items:center;gap:8rpx}
+.nb-birthday-calendars radio{transform:scale(.8);transform-origin:left center;margin-right:-8rpx}
 .nb-filters{display:flex;flex-wrap:wrap;gap:8rpx;margin-bottom:28rpx}
 .nb-filter{padding:10rpx 19rpx;border-radius:16rpx;background:transparent;color:#7a8478;font-size:24rpx}
 .nb-filter.chosen{background:#456b53;color:#fffefa}

@@ -54,6 +54,8 @@ export function createNotebookCleanup(repo: Repository, storage: ImageStorage, o
             await unit.put('notebook_assets', { ...image, refCount: refs, ...(refs === 0 ? { cleanupRequestedAt: now() } : {}), updatedAt: now() });
           }
           const tombstone: NotebookRecord = { ...row, title: '', body: '', category: '', noteMemberId: '', date: '', startTime: '', endTime: '',
+            birthday: null, recurrence: '',
+            birthdayWechatReminderAt: null, birthdayAndroidReminderAt: null,
             participantMemberIds: [], participantUserIds: [], place: '', listId: '', noteId: '', reminderMinutes: null, eventState: 'planned', pinned: false,
             items: [], imageIds: [], status: 'purged', version: row.version + 1, updatedAt: now(),
             referenceFence: row.referenceFence + 1, cleanupAssetIds: [...new Set([...row.cleanupAssetIds, ...row.imageIds])] };

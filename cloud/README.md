@@ -21,6 +21,17 @@
 | cleanupUploads | 内部清理 | 无客户端入口，每小时补偿过期草稿、孤立文件、purging和30天回收站到期图片 |
 | wardrobe | V0.2领域接口 | 搜索、批量整理、回收站、收纳位置、云端搭配、导出分页，见下文 |
 | recipes | 家庭菜谱领域接口 | `home/list/get/create/update/delete/images.upload/images.get/preferences.save/shopping.* /ai.*`，本页“家庭菜谱” |
+| translation | 双向文字/图片翻译、家庭共享学习记录与单词本 | `list/get/create/update/delete/word.* /ai.text/ai.photo/ai.chat/ai.feedback/ai.lookup/ai.explain/ai.get`，服务端验证家庭权限与版本 |
+
+## 英语学习与双向翻译
+
+`translation` 是独立 Event Function，微信直接调用；H5、Android 与 Harmony 通过 `multiPlatformApi` 的 `translation` group 访问。新增 `translation_entries`（`familyId ASC,type ASC,status ASC,createdAt DESC,_id DESC`）和 `translation_ai_requests`（`familyId ASC,createdAt DESC,_id DESC`）集合及复合索引，均设 ADMINONLY。家庭共享历史/词条不区分创建人权限，写操作使用现有家庭鉴权和 version 冲突保护。历史和词条只保存文本/释义快照；图片 Base64 不落库。翻译 AI 成功时，幂等任务结果和家庭历史在同一事务内保存。`ai.lookup` 根据用户选中的英文词和原句返回语境释义、词性、发音字段与双语例句；`ai.explain` 讲解用户所选英文句子并返回句意、结构和短语。查词/讲解结果只留在当前页面，不自动成为家庭记录，用户可主动加入单词本。
+
+复用服务端 `DEEPSEEK_API_KEY` 与 `deepseek-flash` 图文输入，额度可由 `TRANSLATION_AI_DAILY_LIMIT` 调整（默认每账号每日100次）。照片处理受 HTTP 网关约100 KiB 请求体限制，客户端在非微信端压缩到约60 KiB、微信云函数调用最多512 KiB后再发起。英语陪练复用speech语音额度和腾讯云：识别使用 `16k_en` 或中英混说 `16k_zh-PY`，合成英文使用音色 `101050`。正式多端实时体验仍需在目标云环境验证服务权限、成本、轮次延迟与设备行为。
+
+部署前运行 `npm run build:cloud`；在目标 CloudBase 环境建立上述两个集合、索引和拒绝规则，部署 `.cloudbuild/translation` 并更新 `.cloudbuild/multiPlatformApi`。本地构建不创建云端资源、不部署函数，也不验证真实 DeepSeek/Tencent 配置。详见根目录 `docs/translation-learning.md`。
+
+2026-11-30，`wardrobe-dev-cloude-d5bv128b6099` 已创建上述集合与索引并设为 ADMINONLY；`translation` 已创建，`speech` 与 `multiPlatformApi` 已更新，三者均为 Nodejs20.19 / Active。`translation` 仅允许已登录调用，并复用已有 `DEEPSEEK_API_KEY`。没有新增 HTTP 网关路由或发布客户端。`speech` / `multiPlatformApi` 为普通 Event 函数，通过 `TCB_QcsRole` 使用平台注入的临时腾讯云凭据；语音能力无需手动配置长期 SecretId/SecretKey。共享执行角色先前已关联 `MP001SpeechVoiceMinimal`，仅授权 `asr:SentenceRecognition` 和 `tts:TextToVoice`；此前已完成语音实测，但此次更新后仍需复测以确认当前代码链路。
 
 返回 `{ok:true,data}` 或 `{ok:false,error:{code,message}}`。常用错误为 UNAUTHENTICATED、NO_FAMILY、FORBIDDEN、NOT_FOUND、HAS_FAMILY、INVITE_INVALID、RATE_LIMITED、CONFLICT、UPLOAD_INVALID、INVALID_IMAGE。未知错误只返回固定消息，不输出环境变量、身份上下文、原始事件或凭据。
 
@@ -256,6 +267,16 @@ HTTP事件/集成响应遵循 [CloudBase HTTP访问云函数](https://docs.cloud
 2026-10-28开发网关代码已更新，真实匿名检查返回200/release:null，匿名家庭读取仍401；尚未设置发布元数据、上传APK或发布更新。用户要求先完成代码，APK打包已由用户取消，Android原生Kotlin编译和真机安装仍待后续。
 
 ## MP-001 家庭记事
+
+### 公历与农历生日（2026-12-02，本地增量）
+
+`notebook.create.entry` / `notebook.update.patch` 可增加 `birthday`：`{name:string,calendar:'solar'|'lunar',month:number,day:number,leapMonth:boolean,birthYear:number|null}`。姓名自由填写（最多40字），出生年份可留空，按所选历法解释；不要求寿星为登录账号。生日仍是 `kind:'event'`，服务端派生 `title='姓名生日'`、下一次出现的公历 `date` 及只读 `recurrence:'yearly-birthday'`，拒绝客户端写 recurrence。提醒对象复用 `participantMemberIds` 与有效绑定账号解析。生日提前量限定 `null/0/1440/10080` 分钟，需提供具体时间（页面默认北京时间09:00）；普通日程的字段、订阅指纹和发送范围保持兼容。
+
+日历按实际出现日期动态展示年度实例，不批量生成年度数据库记录。公历2月29日在平年取2月28日；农历闰月在没有该闰月的年份取普通同名月，三十不存在时取月末。农历计算范围1900–2100。改日期、提醒时间/提前量或提醒对象后需本人重新登记微信计划，记录保存不等同于通知授权或送达；微信一次订阅不提供无限年度通知额度。
+
+双端 worker 按内部的 `birthdayWechatReminderAt` / `birthdayAndroidReminderAt` 到期时间分别查询和推进下一次提醒，使用独立有界扫描及持久游标，按具体出现日期去重，支持跨年提前7天。未来生日不参与当次扫描；普通日期查询在数据库侧排除生日，保留没有 recurrence 字段的旧日程。发送前重查原记录、家庭成员和账号权限。两个调度时间只保存在服务端，不接受客户端写入、不返回客户端；修改生日或提醒设置时重新计算。新增索引：`notebook_entries(kind ASC,status ASC,recurrence ASC,birthdayWechatReminderAt ASC,createdAt DESC,_id DESC)` 及 `notebook_entries(kind ASC,status ASC,recurrence ASC,birthdayAndroidReminderAt ASC,createdAt DESC,_id DESC)`；普通日程查询的索引追加 recurrence 字段。沿用原集合、拒绝客户端直读写规则、已有每分钟 timer 和渠道配置，不新增通知通道。
+
+构建为 `notebook`、`multiPlatformApi`、`notebookReminders`、`notebookCleanup` 携带共享历法/计划模块及固定 `lunar-typescript` 运行依赖。后续部署需先建索引再更新四个函数，并发布对应客户端；保持原环境变量及触发器。当前增量只在本地实现及验证，不代表已部署、手机已更新或实际通知已送达。
 
 2026-11-03 已随 Android 0.3.9（309）部署到现有环境：7个记事集合及索引、notebook、notebookCleanup、notebookReminders 和 multiPlatformApi；集合权限 ADMINONLY，定时函数禁止客户端调用。notebookCleanup 每5分钟运行，已有持久扫描记录。notebookReminders 未配置timer，微信提醒及Android推送保持未开通。16项云端合成数据流程已通过，临时业务数据与账号已清理；真实AI调用、微信投递和安卓真机覆盖升级尚未验收。
 

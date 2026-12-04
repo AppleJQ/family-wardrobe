@@ -51,6 +51,17 @@ export function createRepository(): Repository {
     if (options.expiresBefore !== undefined) and.push({ uploadExpiresAt: db.command.lte(options.expiresBefore) });
     if (options.deletedBefore !== undefined) and.push({ deletedAt: db.command.lte(options.deletedBefore) });
     if (options.excludeRetired) and.push({ wearStatus: db.command.neq('retired') });
+    if (options.excludeNotebookBirthdays) and.push(db.command.or([
+      { recurrence: db.command.exists(false) },
+      { recurrence: db.command.neq('yearly-birthday') },
+    ]));
+    if (options.birthdayReminderDueBefore !== undefined) {
+      if (!Number.isFinite(options.birthdayReminderDueBefore) || !['wechat', 'android'].includes(options.birthdayReminderChannel || '')) {
+        throw new Error('INVALID_BIRTHDAY_REMINDER_QUERY');
+      }
+      const field = options.birthdayReminderChannel === 'android' ? 'birthdayAndroidReminderAt' : 'birthdayWechatReminderAt';
+      and.push({ [field]: db.command.gte(0).and(db.command.lte(options.birthdayReminderDueBefore)) });
+    }
     if (options.search) {
       const regexp = db.RegExp({ regexp: options.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), options: 'i' });
       and.push(db.command.or([{ name: regexp }, { notes: regexp }]));

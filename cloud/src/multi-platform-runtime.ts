@@ -15,12 +15,22 @@ import { readNotebookWechatConfig } from './notebook-reminders';
 import { createGetuiClient, readGetuiConfig } from './getui';
 import { createRecipeService } from './recipe-service';
 import { createRecipeAi } from './recipe-ai';
+import { createSpeechService } from './speech-service';
+import { createSpeechAi } from './speech-ai';
+import { createSpeechVoice } from './speech-voice';
+import { createTencentVoice } from './speech-tencent';
+import { createTranslationService } from './translation-service';
+import { createTranslationAi } from './translation-ai';
 
 cloud.init({ env: 'wardrobe-dev-cloude-d5bv128b6099' });
 const repo = createRepository(), storage = createStorage(), business = createService(repo, storage);
 const recipeProvider = createDeepSeekClient({ apiKey: process.env.DEEPSEEK_API_KEY });
 const recipes = createRecipeService(repo, storage, { aiAvailable: recipeProvider.configured });
 const recipeAi = createRecipeAi(repo, storage, { provider: recipeProvider, dailyLimit: Number(process.env.RECIPE_AI_DAILY_LIMIT || 30) });
+const speech = createSpeechService(repo), speechAi = createSpeechAi(repo, { provider: recipeProvider });
+const speechVoice = createSpeechVoice(repo, { provider: createTencentVoice({ credentials: () => ({ secretId: process.env.TENCENTCLOUD_SECRETID || '', secretKey: process.env.TENCENTCLOUD_SECRETKEY || '', token: process.env.TENCENTCLOUD_SESSIONTOKEN }) }) });
+const translation = createTranslationService(repo);
+const translationAi = createTranslationAi(repo, { provider: recipeProvider, dailyLimit: Number(process.env.TRANSLATION_AI_DAILY_LIMIT || 100) });
 const ai = createAiService(repo, createDeepSeekClient({ apiKey: process.env.DEEPSEEK_API_KEY }), async fileID => {
   const result = await cloud.downloadFile({ fileID }); return result.fileContent;
 });
@@ -46,6 +56,8 @@ const gateway = createGateway({
     return { openid: context.OPENID || '', appid: context.APPID || '', source: context.SOURCE || '' };
   },
   dispatch: (group, input, identity) => {
+    if (group === 'speech') return String(input.action).startsWith('voice.') ? speechVoice.handle(input,identity) : String(input.action).startsWith('ai.') ? speechAi.handle(input, identity) : speech.handle(input, identity);
+    if (group === 'translation') return String(input.action).startsWith('ai.') ? translationAi.handle(input, identity) : translation.handle(input, identity);
     if (group === 'recipes') return String(input.action).startsWith('ai.') ? recipeAi.handle(input, identity) : recipes.handle(input, identity);
     if (group === 'notebook') return notebook.handle(input, identity);
     if (group === 'ai') return ai(input, identity);

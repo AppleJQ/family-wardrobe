@@ -13,6 +13,7 @@ import { definePage } from '../platform/page-state';
 import { removeFile } from '../platform/files';
 import {getSession} from '../services/session';
 import {isWechat} from '../platform/runtime';
+import { logPerformanceEvent, performanceEvent } from '../services/performance';
 export default function createController(options: { beforeLeave?: () => Promise<void> | undefined } = {}) {
 const accountId=getSession()?.userId||'';
 
@@ -24,6 +25,7 @@ let detailGeneration = 0;
 let scopeEpoch = 0;
 let disposed = false;
 let exportCancelled = false;
+let initialPageLoad = true;
 interface Scope { epoch: number; familyId: string }
 interface PendingAi { kind: 'recognize' | 'recommend'; requestId: string; taskId?: string; garmentId?: string; memberId?: string; occasion?: string; season?: string; lockedGarmentIds?: string[] }
 const aiKey = (familyId: string) => `wardrobe_ai_v02_${familyId}`;
@@ -102,6 +104,10 @@ return definePage({
   },
   async bootstrap() {
     if (this.data.loading) return;
+    const timeInitialPage=initialPageLoad;
+    initialPageLoad=false;
+    const startedAt=Date.now();
+    let status:'success'|'failure'='success';
     const scope = this.scope();
     this.setData({ loading: true, loadingMore: false, error: '' });
     try {
@@ -116,8 +122,11 @@ return definePage({
       const garments = 'garments' in snapshot ? snapshot.garments : { items: [], cursor: '', total: 0 };
       this.setData({ ready: true, garments: garments.items.map(viewGarment), garmentTotal: validTotal(garments.total), cursor: garments.cursor, listContext: this.garmentContext(), syncLabel: snapshot.family ? '已连接云端' : '尚未加入家庭' });
       this.cacheGarments();
-    } catch (error) { this.setData({ error: error instanceof Error ? error.message : '连接失败', syncLabel: '连接失败' }); }
-    finally { if (!disposed) this.setData({ loading: false }); }
+    } catch (error) { status='failure';this.setData({ error: error instanceof Error ? error.message : '连接失败', syncLabel: '连接失败' }); }
+    finally {
+      if(timeInitialPage)logPerformanceEvent(performanceEvent('page','wardrobe',startedAt,status,{action:'bootstrap'}),import.meta.env.DEV);
+      if (!disposed) this.setData({ loading: false });
+    }
   },
   applySnapshot(snapshot: FamilySnapshot) {
     const changed = this.data.family?.id !== snapshot.family?.id;

@@ -6,12 +6,15 @@ import { isWechat } from '../platform/runtime';
 import { call } from './cloud';
 import { beijingToday, createRequestScope, findConflicts, requestId, copyNotebookData } from './notebook-state';
 import { androidReminderState, canEnableNotebookReminder, enableAndroidReminders, disableAndroidReminders, supportsAndroidReminders } from './android-reminders';
+import { logPerformanceEvent, performanceEvent } from './performance';
+import { nextBirthdayDate, parseNotebookBirthday, preserveNotebookOccurrence, type NotebookBirthday } from './notebook-birthday';
 
 export interface NotebookEditor {
   id: string; version: number; requestId: string; kind: NotebookKind; title: string; body: string;
   noteMemberId: string; category: string; date: string; startTime: string; endTime: string; participantMemberIds?: string[]; participantUserIds: string[];
   place: string; listId: string; noteId: string; reminderMinutes: number | null;
   eventState: NotebookEntry['eventState']; pinned: boolean; items: NotebookEntry['items']; images: NotebookImage[];
+  birthday: NotebookBirthday | null;
 }
 const confirm = async (content: string, title = '请确认', confirmText = '确定'): Promise<boolean> => {
   const result = await uni.showModal({ title, content, confirmText, cancelText: '取消' }); return result.confirm;
@@ -19,11 +22,12 @@ const confirm = async (content: string, title = '请确认', confirmText = '确�
 export function useNotebook() {
   const snapshot = ref<NotebookHome | null>(null), entries = ref<NotebookEntry[]>([]), trash = ref<NotebookEntry[]>([]);
   const tab = ref<NotebookKind>('event'), selectedDate = ref(beijingToday()), weekend = ref(false), personFilter = ref('');
-  const noteFilter = ref(''), query = ref(''), loading = ref(false), busy = ref(false), error = ref(''), initialized = ref(false);
+  const noteFilter = ref(''), query = ref(''), loading = ref(false), syncing = ref(false), syncCursor = ref(''), busy = ref(false), error = ref(''), initialized = ref(false);
   const editor = ref<NotebookEditor | null>(null), selected = ref<NotebookEntry | null>(null), showTrash = ref(false), showAi = ref(false);
   const aiText = ref(''), aiMode = ref<'parse'|'query'>('parse'), aiResult = ref<NotebookAiResult | null>(null), aiRequest = ref('');
   const editorReturn = ref<NotebookEditor | null>(null), operationKeys = new Map<string,string>();
-  let disposed = false, initialShow = true, initialEntryId='';
+  let disposed = false, initialShow = true, initialEntryId='', initialPageLoad=true;
+  let activeSyncChanges: Map<string,NotebookEntry|null>|null=null;
   const account = () => getSession()?.userId || (isWechat ? 'wechat' : '');
   const scope = createRequestScope(account);
   let ownerAccount=account();
@@ -35,30 +39,99 @@ export function useNotebook() {
   const memberName = (id: string) => members.value.find(m => m.id === id)?.name || '';
   const errorText = (err: unknown) => err instanceof Error ? err.message : '操作未成功，请稍后重试';
   function report(err: unknown) { error.value = errorText(err); uni.showToast({title:error.value, icon:'none', duration:2600}); }
-  function clearShared() { snapshot.value=null; notebook.familyId='';entries.value=[]; trash.value=[]; selected.value=null; editor.value=null; showTrash.value=false; showAi.value=false; aiResult.value=null; aiText.value='';aiRequest.value='';personFilter.value='';noteFilter.value='';query.value='';editorReturn.value=null; operationKeys.clear(); }
+  function clearShared() { snapshot.value=null; notebook.familyId='';entries.value=[]; trash.value=[]; selected.value=null; editor.value=null; showTrash.value=false; showAi.value=false; aiResult.value=null; aiText.value='';aiRequest.value='';personFilter.value='';noteFilter.value='';query.value='';editorReturn.value=null; syncing.value=false;syncCursor.value=''; activeSyncChanges=null; operationKeys.clear(); }
   function upsert(entry: NotebookEntry) {
+    activeSyncChanges?.set(entry.id,entry);
     entries.value = [entry, ...entries.value.filter(row => row.id !== entry.id)];
     trash.value = entry.status === 'deleted' ? [entry, ...trash.value.filter(row => row.id !== entry.id)] : trash.value.filter(row => row.id !== entry.id);
-    if(selected.value?.id===entry.id)selected.value=entry;
+    if(selected.value?.id===entry.id)selected.value=preserveNotebookOccurrence(entry,selected.value);
+  }
+  function mergeEntries(existing:NotebookEntry[],incoming:NotebookEntry[],localChanges:Map<string,NotebookEntry|null>) {
+    const merged=new Map(existing.map(entry=>[entry.id,entry]));
+    for(const entry of incoming){
+      if(localChanges.has(entry.id)){
+        const preferred=localChanges.get(entry.id);
+        if(preferred)merged.set(entry.id,preferred);else merged.delete(entry.id);
+        continue;
+      }
+      if(!merged.has(entry.id))merged.set(entry.id,entry);
+    }
+    for(const [id,entry] of localChanges){if(entry)merged.set(id,entry);else merged.delete(id);}
+    return [...merged.values()];
+  }
+  function resolveInitialEntry() {
+    if(!initialEntryId)return;
+    const id=initialEntryId;initialEntryId='';
+    const entry=entries.value.find(row=>row.id===id);
+    if(entry){const occurrence=entry.birthday?{...entry,date:nextBirthdayDate(entry.birthday,beijingToday())}:entry;tab.value=entry.kind;if(entry.kind==='event'){selectedDate.value=occurrence.date;weekend.value=false;}selected.value=occurrence;}
+    else error.value='消息对应的内容已删除或当前账号无权访问';
+  }
+  async function syncOlderPages(token:ReturnType<typeof scope.begin>,familyId:string,initialCursor:string,localChanges:Map<string,NotebookEntry|null>) {
+    const syncActive=()=>scope.active(token)&&!disposed&&snapshot.value?.familyId===familyId&&notebook.familyId===familyId;
+    let cursor=initialCursor;
+    try {
+      syncCursor.value=cursor;
+      while(cursor){
+        if(!syncActive())return;
+        const page=await notebook.page('active',cursor,familyId);
+        if(!syncActive())return;
+        entries.value=mergeEntries(entries.value,page.items,localChanges);
+        cursor=page.cursor;syncCursor.value=cursor;
+      }
+      if(selected.value){const fresh=entries.value.find(row=>row.id===selected.value?.id);selected.value=fresh?preserveNotebookOccurrence(fresh,selected.value):null;}
+      resolveInitialEntry();
+    }catch(err){if(syncActive()){if(['NO_FAMILY','UNAUTHENTICATED','FORBIDDEN'].includes((err as {code?:string}).code||'')){clearShared();report(err);}else{syncCursor.value=cursor;report(err);}}}
+    finally{
+      if(activeSyncChanges===localChanges&&!syncCursor.value)activeSyncChanges=null;
+      if(syncActive())syncing.value=false;
+    }
   }
   async function refresh() {
     if(disposed || !requireLogin('/pages/notebook/index'))return;
     if(ownerAccount!==account()){clearShared();ownerAccount=account();}
+    if(loading.value||syncing.value)return;
+    if(syncCursor.value&&snapshot.value){
+      const familyId=snapshot.value.familyId,token=scope.begin(),localChanges=activeSyncChanges||new Map<string,NotebookEntry|null>();
+      activeSyncChanges=localChanges;syncing.value=true;error.value='';
+      await syncOlderPages(token,familyId,syncCursor.value,localChanges);return;
+    }
+    const timeInitialPage=initialPageLoad;
+    initialPageLoad=false;
+    const startedAt=Date.now();
+    let status:'success'|'failure'='success';
     const token=scope.begin(), previousFamily=snapshot.value?.familyId;
-    loading.value=true; error.value='';
+    const localChanges=new Map<string,NotebookEntry|null>();
+    activeSyncChanges=localChanges;
+    let firstPagePublished=false,pageTimingLogged=false;
+    loading.value=true; syncing.value=false; error.value='';
     try {
       const home=await notebook.home();
       if(!scope.active(token)||disposed)return;
-      if(previousFamily && previousFamily!==home.familyId)clearShared();
+      if(previousFamily && previousFamily!==home.familyId){clearShared();localChanges.clear();activeSyncChanges=localChanges;}
       notebook.familyId=home.familyId;
-      let items=home.entries, cursor=home.cursor;
-      while(cursor) { const page=await notebook.page('active',cursor,home.familyId); items=[...items,...page.items]; cursor=page.cursor; if(!scope.active(token)||disposed)return; }
-      if(!scope.active(token)||disposed)return;
-      snapshot.value=home; entries.value=items; initialized.value=true;
-      if(selected.value)selected.value=items.find(row=>row.id===selected.value?.id)||null;
-      if(initialEntryId){const id=initialEntryId;initialEntryId='';const entry=items.find(row=>row.id===id);if(entry){tab.value=entry.kind;if(entry.kind==='event'){selectedDate.value=entry.date;weekend.value=false;}selected.value=entry;}else error.value='消息对应的内容已删除或当前账号无权访问';}
-    } catch(err) { if(scope.active(token)&&!disposed){ if(['NO_FAMILY','UNAUTHENTICATED','FORBIDDEN'].includes((err as {code?:string}).code||''))clearShared();report(err); } }
-    finally { if(scope.active(token)&&!disposed)loading.value=false; }
+      const firstPageIds=new Set(home.entries.map(entry=>entry.id));
+      const changedOutsideFirstPage=[...localChanges].filter(([id,entry])=>!firstPageIds.has(id)&&entry).map(([,entry])=>entry as NotebookEntry);
+      const firstPageEntries=mergeEntries(changedOutsideFirstPage,home.entries,localChanges);
+      snapshot.value=home; entries.value=firstPageEntries; initialized.value=true;
+      firstPagePublished=true;
+      loading.value=false;
+      syncing.value=Boolean(home.cursor);
+      syncCursor.value=home.cursor||'';
+      if(timeInitialPage){logPerformanceEvent(performanceEvent('page','notebook',startedAt,'success',{action:'home'}),import.meta.env.DEV);pageTimingLogged=true;}
+      if(home.cursor)void syncOlderPages(token,home.familyId,home.cursor,localChanges);
+      else{if(selected.value){const fresh=entries.value.find(row=>row.id===selected.value?.id);selected.value=fresh?preserveNotebookOccurrence(fresh,selected.value):null;}resolveInitialEntry();}
+    } catch(err) {
+      status='failure';
+      if(scope.active(token)&&!disposed){
+        if(!firstPagePublished&&['NO_FAMILY','UNAUTHENTICATED','FORBIDDEN'].includes((err as {code?:string}).code||''))clearShared();
+        report(err);
+      }
+    }
+    finally {
+      if(timeInitialPage&&!pageTimingLogged)logPerformanceEvent(performanceEvent('page','notebook',startedAt,status,{action:'home'}),import.meta.env.DEV);
+      if(scope.active(token)&&!disposed){loading.value=false;if(!firstPagePublished)syncing.value=false;}
+      if(!firstPagePublished&&activeSyncChanges===localChanges)activeSyncChanges=null;
+    }
   }
   async function mutate(work: () => Promise<unknown>) {
     if(busy.value)return;
@@ -73,7 +146,7 @@ export function useNotebook() {
     if(busy.value || !snapshot.value)return;
     const self=members.value.find(member=>member.linkedUserId===snapshot.value?.userId);
     const initial: NotebookEditor={id:'',version:0,requestId:requestId(),kind,title:'',body:'',category:'其他',noteMemberId:noteFilter.value||self?.id||members.value[0]?.id||'',
-      date:selectedDate.value,startTime:kind==='event'?'14:00':'',endTime:'',participantMemberIds:self?[self.id]:[],participantUserIds:self?[snapshot.value.userId]:[],place:'',listId:'',noteId:'',reminderMinutes:30,eventState:'planned',pinned:false,items:[],images:[]};
+      date:selectedDate.value,startTime:kind==='event'?'14:00':'',endTime:'',participantMemberIds:self?[self.id]:[],participantUserIds:self?[snapshot.value.userId]:[],place:'',listId:'',noteId:'',reminderMinutes:30,eventState:'planned',pinned:false,items:[],images:[],birthday:null};
     if(entry)Object.assign(initial,copyNotebookData(entry),{requestId:requestId()});
     if(draft)Object.assign(initial,copyNotebookData(draft));
     if(kind==='event'&&(entry||draft)){
@@ -82,24 +155,33 @@ export function useNotebook() {
     }
     editor.value=initial;selected.value=null;showAi.value=false;
   }
+  function startBirthday() {
+    if(busy.value || !snapshot.value)return;
+    startEditor('event');
+    if(!editor.value)return;
+    Object.assign(editor.value,{startTime:'09:00',endTime:'',reminderMinutes:null,birthday:{name:'',calendar:'solar',month:Number(selectedDate.value.slice(5,7)),day:Number(selectedDate.value.slice(8,10)),leapMonth:false,birthYear:null}});
+  }
   async function openEntry(entry: NotebookEntry) {
     if(busy.value)return;
-    await mutate(async()=>{ const owner=account(), family=snapshot.value?.familyId;const fresh=await notebook.get(entry.id);if(!usable(owner,family))return;upsert(fresh);selected.value=fresh; });
+    await mutate(async()=>{ const owner=account(), family=snapshot.value?.familyId;const fresh=await notebook.get(entry.id);if(!usable(owner,family))return;upsert(fresh);selected.value=preserveNotebookOccurrence(fresh,entry); });
   }
   function writeOf(value: NotebookEditor): NotebookWrite {
+    const birthday=value.kind==='event'&&value.birthday?parseNotebookBirthday(value.birthday):null;
     return {kind:value.kind,title:value.title.trim(),body:value.body,category:value.kind==='list'?value.category:'',noteMemberId:value.kind==='note'?value.noteMemberId:'',
-      date:value.kind==='event'?value.date:'',startTime:value.kind==='event'?value.startTime:'',endTime:value.kind==='event'?value.endTime:'',
+      ...(birthday?{birthday,title:`${birthday.name}生日`}:{}),
+      date:birthday?nextBirthdayDate(birthday,beijingToday()):value.kind==='event'?value.date:'',startTime:value.kind==='event'?value.startTime:'',endTime:birthday?'':value.kind==='event'?value.endTime:'',
       participantUserIds:value.kind==='event'?[...value.participantUserIds]:[],place:value.place,listId:value.listId,noteId:value.noteId,
       ...(value.kind==='event'&&value.participantMemberIds!==undefined?{participantMemberIds:[...value.participantMemberIds]}:{}),
-      reminderMinutes:value.kind==='event'&&value.startTime?value.reminderMinutes:null,eventState:value.eventState,pinned:value.pinned,
+      reminderMinutes:value.kind==='event'&&value.startTime?value.reminderMinutes:null,eventState:birthday?'planned':value.eventState,pinned:value.pinned,
       items:value.items,imageIds:value.images.map(image=>image.id)};
   }
   async function saveEditor() {
     const value=editor.value;if(!value||busy.value)return;
-    if(!value.title.trim()){report(new Error('请填写标题'));return;}
+    if(value.birthday){try{parseNotebookBirthday(value.birthday);}catch(err){report(err);return;}}
+    else if(!value.title.trim()){report(new Error('请填写标题'));return;}
     if(value.kind==='event'&&!(value.participantMemberIds??value.participantUserIds).length){report(new Error('请选择参与人'));return;}
     if(value.kind==='note'&&!value.noteMemberId){report(new Error('请选择笔记关于谁'));return;}
-    if(value.kind==='event'&&value.endTime&&(!value.startTime||value.endTime<=value.startTime)){report(new Error('结束时间需要晚于开始时间'));return;}
+    if(!value.birthday&&value.kind==='event'&&value.endTime&&(!value.startTime||value.endTime<=value.startTime)){report(new Error('结束时间需要晚于开始时间'));return;}
     const conflicts=value.kind==='event'?findConflicts(value,active.value):[];
     if(conflicts.length&&!await confirm(`与“${conflicts.map(item=>item.title).join('、')}”时间重叠，仍然保存吗？`,'时间有重叠','仍保存'))return;
     await mutate(async()=>{
@@ -108,14 +190,15 @@ export function useNotebook() {
       if(!usable(owner,family))return;
       upsert(result);editor.value=null;
       if(editorReturn.value){const parent=editorReturn.value;parent.listId=result.id;editorReturn.value=null;editor.value=parent;return;}
-      tab.value=result.kind;if(result.kind==='event'){selectedDate.value=result.date;weekend.value=false;personFilter.value='';}if(result.kind==='note')noteFilter.value=result.noteMemberId;
-      selected.value=result;uni.showToast({title:'已保存',icon:'success'});
+      const occurrence=preserveNotebookOccurrence(result,{...result,date:value.date});
+      tab.value=result.kind;if(result.kind==='event'){selectedDate.value=occurrence.date;weekend.value=false;personFilter.value='';}if(result.kind==='note')noteFilter.value=result.noteMemberId;
+      selected.value=occurrence;uni.showToast({title:'已保存',icon:'success'});
     });
   }
   function createLinkedList() { if(!editor.value)return;editorReturn.value=copyNotebookData(editor.value);startEditor('list'); }
   async function closeEditor() {
     if(busy.value)return;
-    if(editor.value&&(editor.value.title||editor.value.body||editor.value.items.length)&&!await confirm('尚未保存的内容将放弃。','离开编辑','放弃'))return;
+    if(editor.value&&(editor.value.title||editor.value.birthday?.name||editor.value.body||editor.value.items.length)&&!await confirm('尚未保存的内容将放弃。','离开编辑','放弃'))return;
     editor.value=editorReturn.value;editorReturn.value=null;
   }
   async function toggleItem(entry: NotebookEntry,itemId: string,done: boolean) {
@@ -137,7 +220,7 @@ export function useNotebook() {
   async function restore(entry: NotebookEntry) {await mutate(async()=>{const owner=account(),family=snapshot.value?.familyId;const result=await notebook.mutate('restore',entry);if(usable(owner,family))upsert(result);});}
   async function purge(entry: NotebookEntry) {
     if(!await confirm(`“${entry.title}”及其内容将无法恢复。关联日程会保留。`,'彻底删除','删除'))return;
-    await mutate(async()=>{const owner=account(),family=snapshot.value?.familyId;await notebook.mutate('purge',entry);if(!usable(owner,family))return;trash.value=trash.value.filter(row=>row.id!==entry.id);entries.value=entries.value.filter(row=>row.id!==entry.id);await refresh();});
+    await mutate(async()=>{const owner=account(),family=snapshot.value?.familyId;await notebook.mutate('purge',entry);if(!usable(owner,family))return;activeSyncChanges?.set(entry.id,null);trash.value=trash.value.filter(row=>row.id!==entry.id);entries.value=entries.value.filter(row=>row.id!==entry.id);await refresh();});
   }
   async function chooseImages() {
     const target=editor.value;if(!target||busy.value)return;
@@ -214,7 +297,7 @@ export function useNotebook() {
   }
   onLoad((options)=>{disposed=false;initialEntryId=typeof options?.entryId==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(options.entryId)?options.entryId:'';void refresh();});
   onShow(()=>{if(initialShow){initialShow=false;return;}void refresh();});
-  onHide(()=>{scope.invalidate();loading.value=false;});
+  onHide(()=>{scope.invalidate();loading.value=false;syncing.value=false;syncCursor.value='';activeSyncChanges=null;});
   onUnload(()=>{disposed=true;scope.invalidate();clearShared();});
   async function handleBack(): Promise<boolean> {
     if(busy.value){uni.showToast({title:'请等待当前操作完成',icon:'none'});return true;}
@@ -224,5 +307,5 @@ export function useNotebook() {
     if(selected.value){selected.value=null;return true;}
     return false;
   }
-  return {snapshot,entries,active,lists,notes,members,accounts,tab,selectedDate,weekend,personFilter,noteFilter,query,loading,busy,error,initialized,editor,selected,showTrash,trash,showAi,aiText,aiMode,aiResult,aiRequest,name,memberName,refresh,openEntry,startEditor,saveEditor,closeEditor,createLinkedList,toggleItem,copyList,remove,loadTrash,restore,purge,chooseImages,linkSelf,runAi,resetAi,subscribe,report,handleBack};
+  return {snapshot,entries,active,lists,notes,members,accounts,tab,selectedDate,weekend,personFilter,noteFilter,query,loading,syncing,busy,error,initialized,editor,selected,showTrash,trash,showAi,aiText,aiMode,aiResult,aiRequest,name,memberName,refresh,openEntry,startEditor,startBirthday,saveEditor,closeEditor,createLinkedList,toggleItem,copyList,remove,loadTrash,restore,purge,chooseImages,linkSelf,runAi,resetAi,subscribe,report,handleBack};
 }

@@ -7,6 +7,8 @@ import { wechatUserId } from './identity';
 const MAX_BODY_BYTES = 1024 * 1024;
 const fail = (code: string, message: string): never => { throw new BusinessError(code, message); };
 const actions: Record<string, readonly string[]> = {
+  speech: ['list', 'get', 'create', 'update', 'delete', 'ai.script', 'ai.word', 'ai.reply', 'ai.feedback', 'ai.get', 'voice.transcribe', 'voice.synthesize'],
+  translation: ['list', 'get', 'create', 'update', 'delete', 'word.list', 'word.get', 'word.create', 'word.update', 'word.delete', 'ai.text', 'ai.photo', 'ai.chat', 'ai.feedback', 'ai.lookup', 'ai.explain', 'ai.get'],
   updates: ['check'],
   recipes: ['home', 'list', 'get', 'create', 'update', 'delete', 'images.upload', 'images.get', 'preferences.save',
     'shopping.list', 'shopping.get', 'shopping.create', 'shopping.update', 'shopping.delete', 'shopping.toggle',

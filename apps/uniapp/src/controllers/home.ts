@@ -5,11 +5,13 @@ import { platform as wx } from '../platform/runtime';
 import { definePage } from '../platform/page-state';
 import {getSession} from '../services/session';
 import {isWechat} from '../platform/runtime';
+import { logPerformanceEvent, performanceEvent } from '../services/performance';
 export default function createController() {
 const accountId=getSession()?.userId||'';
 
 let generation = 0;
 let disposed = false;
+let initialPageLoad = true;
 
 return definePage({
   data: {
@@ -27,6 +29,10 @@ return definePage({
   onUnload() { disposed = true; generation++; },
   async refresh() {
     if (disposed || this.data.loading || (!isWechat && (getSession()?.userId || '') !== accountId)) return;
+    const timeInitialPage=initialPageLoad;
+    initialPageLoad=false;
+    const startedAt=Date.now();
+    let status:'success'|'failure'='success';
     const request = ++generation;
     // The home shows public navigation; each destination validates its own data.
     this.setData({ loading: true, error: '' });
@@ -35,8 +41,10 @@ return definePage({
       if (disposed || request !== generation || (!isWechat&&(getSession()?.userId||'')!==accountId)) return;
       this.setData({ family: snapshot.family, members: snapshot.members, accounts: snapshot.accounts, ready: true });
     } catch (error) {
+      status='failure';
       if (!disposed && request === generation) this.setData({ error: error instanceof Error ? error.message : '暂时无法连接，请稍后重试' });
     } finally {
+      if(timeInitialPage)logPerformanceEvent(performanceEvent('page','home',startedAt,status,{action:'bootstrap'}),import.meta.env.DEV);
       if (!disposed && request === generation) this.setData({ loading: false });
     }
   },
@@ -52,6 +60,12 @@ return definePage({
   },
   openRecipes() {
     this.openModule(APP_ROUTES.recipes);
+  },
+  openSpeech() {
+    this.openModule(APP_ROUTES.speech);
+  },
+  openEnglish() {
+    this.openModule(APP_ROUTES.english);
   },
   openFamily() { wx.navigateTo({ url: APP_ROUTES.family }); },
   viewPrivacy() {

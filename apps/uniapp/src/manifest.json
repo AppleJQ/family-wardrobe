@@ -2,8 +2,8 @@
     "name" : "小猪猪的家",
     "appid" : "__UNI__7872CC1",
     "description" : "一家人的日常，放在一起。",
-    "versionName" : "0.3.16",
-    "versionCode" : 316,
+    "versionName" : "0.3.17",
+    "versionCode" : 317,
     "transformPx" : false,
     "vueVersion" : "3",
     "uniStatistics" : {

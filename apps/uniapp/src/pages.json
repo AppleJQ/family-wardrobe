@@ -4,6 +4,8 @@
     { "path": "pages/cloud/index", "style": { "navigationStyle": "custom", "navigationBarTitleText": "家庭衣橱" } },
     { "path": "pages/notebook/index", "style": { "navigationStyle": "custom", "navigationBarTitleText": "家庭记事" } },
     { "path": "pages/recipes/index", "style": { "navigationStyle": "custom", "navigationBarTitleText": "家庭菜谱" } },
+    { "path": "pages/speech/index", "style": { "navigationStyle": "custom", "navigationBarTitleText": "口才练习" } },
+    { "path": "pages/english/index", "style": { "navigationStyle": "custom", "navigationBarTitleText": "英语学习" } },
     { "path": "pages/login/index", "style": { "navigationBarTitleText": "登录我们的家" } },
     { "path": "pages/privacy/index", "style": { "navigationBarTitleText": "隐私保护指引" } }
   ],

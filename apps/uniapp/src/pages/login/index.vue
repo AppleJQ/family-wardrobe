@@ -5,7 +5,7 @@ import { prepareAndroidAccountChange } from '../../services/android-reminders';
 import AppUpdatePanel from '../../components/AppUpdatePanel.vue';
 const mode=ref<'login'|'register'|'bind'>('login'),username=ref(''),password=ref(''),confirmation=ref(''),busy=ref(false),error=ref(''),returnTo=ref('/pages/home/index'),agreed=ref(false);
 const title=computed(()=>mode.value==='bind'?'让同一个家，跨设备相见':mode.value==='register'?'给一家人的日常，安个家':'欢迎回到我们的家');
-onLoad(options=>{mode.value=options?.mode==='bind'&&isWechat?'bind':'login';let target='';try{target=options?.returnTo?decodeURIComponent(options.returnTo):'';}catch{}if(/^\/pages\/(home|cloud|notebook|recipes)\/index(\?section=(account|wardrobe))?$/.test(target)||/^\/pages\/notebook\/index\?entryId=[a-zA-Z0-9_-]{1,120}$/.test(target))returnTo.value=target;});
+onLoad(options=>{mode.value=options?.mode==='bind'&&isWechat?'bind':'login';let target='';try{target=options?.returnTo?decodeURIComponent(options.returnTo):'';}catch{}if(/^\/pages\/(home|cloud|notebook|recipes|speech|english)\/index(\?section=(account|wardrobe))?$/.test(target)||/^\/pages\/notebook\/index\?entryId=[a-zA-Z0-9_-]{1,120}$/.test(target))returnTo.value=target;});
 function switchMode(){mode.value=mode.value==='login'?'register':'login';password.value='';confirmation.value='';error.value='';}
 function privacy(){uni.navigateTo({url:'/pages/privacy/index'});}
 async function submit(){

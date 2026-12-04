@@ -8,6 +8,10 @@ import {
 } from './notebook-notification-model';
 import { notebookParticipantUserIds } from './notebook-participants';
 import { BusinessError } from './service';
+import {
+  isNotebookBirthday, notebookBirthdayOccurrenceDue, notebookBirthdayOccurrences, notebookDeliveryFingerprint,
+  notebookReminderFingerprint as fingerprint, notebookReminderTime, NotebookReminderOccurrence, scanNotebookBirthdays,
+} from './notebook-reminder-schedule';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const fail = (code: string, message: string): never => { throw new BusinessError(code, message); };
@@ -17,10 +21,6 @@ const keyPattern = /^[A-Za-z0-9_-]{32,128}$/;
 export const notebookReminderPreferenceId = (familyId: string, userId: string) => hash(`notebook/preference/${familyId}/${userId}`);
 const deviceId = (cid: string) => hash(`notebook/device/${cid}`);
 const dateAt = (time: number) => new Date(time + 8 * 3600_000).toISOString().slice(0, 10);
-const fingerprint = (row: NotebookRecord) => hash(JSON.stringify([
-  row.familyId, row._id, row.date, row.startTime, row.reminderMinutes,
-  row.participantMemberIds === undefined ? [...new Set(row.participantUserIds)].sort() : { members: [...new Set(row.participantMemberIds)].sort() },
-]));
 function reminderAt(row: NotebookRecord): number | null {
   if (row.kind !== 'event' || row.status !== 'active' || row.eventState !== 'planned'
     || row.reminderMinutes === null || !Number.isInteger(row.reminderMinutes) || row.reminderMinutes < 0 || row.reminderMinutes > 1440
@@ -142,9 +142,10 @@ export function createNotebookAndroidReminders(repo: Repository, options: { now?
     if (!await account(repo, userId, familyId)) return fail('NO_FAMILY', '家庭权限已变化，请刷新');
     return status(userId, familyId);
   }
-  async function eligible(unit: Unit, snapshot: NotebookRecord, userId: string, deviceSnapshot: NotebookPushDevice) {
+  async function eligible(unit: Unit, snapshot: NotebookRecord, userId: string, deviceSnapshot: NotebookPushDevice, occurrence: NotebookReminderOccurrence) {
     const row = await unit.get('notebook_entries', snapshot._id);
-    if (!row || row.familyId !== snapshot.familyId || fingerprint(row) !== fingerprint(snapshot) || !due(row, now())
+    if (!row || row.familyId !== snapshot.familyId || fingerprint(row) !== fingerprint(snapshot)
+      || !(isNotebookBirthday(row) ? notebookBirthdayOccurrenceDue(row, occurrence, now(), WINDOW) && occurrence.reminderAt + WINDOW > now() : due(row, now()))
       || !(await notebookParticipantUserIds(unit, row, true)).includes(userId) || !await account(unit, userId, row.familyId, true)) return null;
     const pref = await preference(unit, userId, row.familyId);
     const device = await unit.get('notebook_push_devices', deviceSnapshot._id);
@@ -156,15 +157,15 @@ export function createNotebookAndroidReminders(repo: Repository, options: { now?
     await unit.put('notebook_entries', { ...row, referenceFence: row.referenceFence + 1 });
     await unit.put('notebook_reminder_preferences', { ...pref, version: pref.version + 1 });
     await unit.put('notebook_push_devices', { ...device, version: device.version + 1 });
-    return { row, device };
+    return { row: { ...row, date: occurrence.date, startTime: notebookReminderTime(row) }, device };
   }
-  async function deliver(snapshot: NotebookRecord, userId: string, device: NotebookPushDevice) {
-    const scheduleFingerprint = fingerprint(snapshot), claimToken = randomUUID();
+  async function deliver(snapshot: NotebookRecord, userId: string, device: NotebookPushDevice, occurrence: NotebookReminderOccurrence) {
+    const scheduleFingerprint = notebookDeliveryFingerprint(snapshot, occurrence), claimToken = randomUUID();
     const id = hash(`notebook/android/${snapshot._id}/${scheduleFingerprint}/${userId}/${device._id}/${device.bindingGeneration}`);
     const claimed = await repo.transaction(async unit => {
       const old = await unit.get('notebook_android_deliveries', id);
       if (old && (old.status !== 'claimed' || old.leaseUntil > now())) return false;
-      if (!await eligible(unit, snapshot, userId, device)) return false;
+      if (!await eligible(unit, snapshot, userId, device, occurrence)) return false;
       const row: NotebookAndroidDelivery = { _id: id, familyId: snapshot.familyId, entryId: snapshot._id, entryVersion: snapshot.version,
         userId, deviceId: device._id, bindingGeneration: device.bindingGeneration, scheduleFingerprint,
         status: 'claimed', claimToken, leaseUntil: now() + LEASE, errorCode: '', createdAt: old?.createdAt || now(), updatedAt: now() };
@@ -175,7 +176,7 @@ export function createNotebookAndroidReminders(repo: Repository, options: { now?
     const fresh = await repo.transaction(async unit => {
       const ledger = await unit.get('notebook_android_deliveries', id);
       if (!ledger || ledger.claimToken !== claimToken || ledger.status !== 'claimed' || ledger.leaseUntil <= now()) return null;
-      const recipient = await eligible(unit, snapshot, userId, device);
+      const recipient = await eligible(unit, snapshot, userId, device, occurrence);
       await unit.put('notebook_android_deliveries', { ...ledger, status: recipient ? 'sending' : 'cancelled', updatedAt: now() });
       return recipient;
     });
@@ -185,7 +186,7 @@ export function createNotebookAndroidReminders(repo: Repository, options: { now?
     try {
       const result = await options.send!({ cid: fresh.device.cid, entryId: fresh.row._id,
         requestId: hash(`${id}/${claimToken}`).slice(0, 32), title: fresh.row.title, date: fresh.row.date,
-        startTime: fresh.row.startTime, place: fresh.row.place, expiresAt: reminderAt(fresh.row)! + WINDOW });
+        startTime: fresh.row.startTime, place: fresh.row.place, expiresAt: occurrence.reminderAt + WINDOW });
       const code = result?.code;
       state = code === 0 ? 'accepted' : typeof code === 'number' && Number.isSafeInteger(code) ? 'rejected' : 'unknown';
       errorCode = typeof code === 'number' && Number.isSafeInteger(code) ? String(code) : 'UNKNOWN_RESULT';
@@ -210,19 +211,20 @@ export function createNotebookAndroidReminders(repo: Repository, options: { now?
       const scanId = `android-${date}`, scan = await repo.get('notebook_reminder_scans', scanId);
       let before = scan?.before || undefined, finished = false;
       while (stats.scanned < MAX_SCAN && stats.attempted < MAX_SEND && !finished) {
-        const rows = await repo.list('notebook_entries', { kind: 'event', status: 'active', date }, { before, limit: 50 });
+        const rows = await repo.list('notebook_entries', { kind: 'event', status: 'active', date }, { before, limit: 50, excludeNotebookBirthdays: true });
         if (!rows.length) { before = undefined; break; }
         let processed = 0, capped = false;
         for (const row of rows) {
           if (stats.scanned >= MAX_SCAN || stats.attempted >= MAX_SEND) break;
           stats.scanned++; processed++;
-          if (due(row, now())) {
+          if (!isNotebookBirthday(row) && due(row, now())) {
+            const occurrence = { date: row.date, reminderAt: reminderAt(row)! };
             for (const userId of [...new Set(await notebookParticipantUserIds(repo, row))]) {
               const pref = await preference(repo, userId, row.familyId);
               if (!notebookReminderSettings(pref).androidEnabled) continue;
               for (const device of await devices(userId, row.familyId)) {
                 if (stats.attempted >= MAX_SEND) { capped = true; break; }
-                if (device.notificationsEnabled && await deliver(row, userId, device)) stats.attempted++;
+                if (device.notificationsEnabled && await deliver(row, userId, device, occurrence)) stats.attempted++;
               }
               if (stats.attempted >= MAX_SEND) { capped = true; break; }
             }
@@ -236,6 +238,23 @@ export function createNotebookAndroidReminders(repo: Repository, options: { now?
       await repo.put('notebook_reminder_scans', { _id: scanId, date, before: before || null,
         createdAt: scan?.createdAt || now(), updatedAt: now() });
     }
+    const birthdays = await scanNotebookBirthdays(repo, 'android', now, async (row, remaining) => {
+      let attempted = 0, pending = false;
+      for (const occurrence of notebookBirthdayOccurrences(row, now(), WINDOW)) {
+        for (const userId of [...new Set(await notebookParticipantUserIds(repo, row))]) {
+          if (!notebookReminderSettings(await preference(repo, userId, row.familyId)).androidEnabled) continue;
+          for (const device of await devices(userId, row.familyId)) {
+            if (attempted >= remaining) return { attempted, complete: false };
+            if (device.notificationsEnabled && await deliver(row, userId, device, occurrence)) attempted++;
+            const id = hash(`notebook/android/${row._id}/${notebookDeliveryFingerprint(row, occurrence)}/${userId}/${device._id}/${device.bindingGeneration}`);
+            const ledger = await repo.get('notebook_android_deliveries', id);
+            if (ledger?.status === 'claimed' || ledger?.status === 'sending') pending = true;
+          }
+        }
+      }
+      return { attempted, complete: !pending };
+    });
+    stats.scanned += birthdays.scanned; stats.attempted += birthdays.attempted;
     return stats;
   }
   return { handle, run };

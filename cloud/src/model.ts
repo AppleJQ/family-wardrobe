@@ -2,6 +2,8 @@ import type { NotebookRecord, NotebookAsset, NotebookAiRequest, NotebookReminder
 import type { CycleProfileRecord, CycleAiRequest, CycleMutationReceipt } from './cycle-model';
 import type { NotebookPushDevice, NotebookReminderPreference, NotebookAndroidDelivery } from './notebook-notification-model';
 import type { RecipeRecord, RecipePreferenceRecord, RecipeShoppingRecord, RecipeAssetRecord, RecipeAiRecord } from './recipe-model';
+import type { SpeechRecord, SpeechAiRecord } from './speech-model';
+import type { TranslationRecord, TranslationAiRecord } from './translation-model';
 export interface Base { _id: string; createdAt: number; updatedAt: number }
 export interface User extends Base {
   _openid: string; activeFamilyId: string; status: 'active' | 'blocked'; lastLoginAt: number;
@@ -12,6 +14,9 @@ export interface User extends Base {
   notebookAiDay?: string; notebookAiCalls?: number; notebookFence?: number;
   cycleAiDay?: string; cycleAiCalls?: number;
   recipeAiDay?: string; recipeAiCalls?: number;
+  speechAiDay?: string; speechAiCalls?: number;
+  speechVoiceDay?: string; speechVoiceCalls?: number;
+  translationAiDay?: string; translationAiCalls?: number;
   photoCutouts?: PhotoCutoutTask[];
 }
 // Server-only credentials/session records. Never expose these collections to clients.
@@ -94,11 +99,18 @@ export interface Entities {
   cycle_mutations: CycleMutationReceipt;
   recipes: RecipeRecord; recipe_preferences: RecipePreferenceRecord;
   recipe_shopping_lists: RecipeShoppingRecord; recipe_assets: RecipeAssetRecord; recipe_ai_requests: RecipeAiRecord;
+  speech_entries: SpeechRecord;
+  speech_ai_requests: SpeechAiRecord;
+  translation_entries: TranslationRecord;
+  translation_ai_requests: TranslationAiRecord;
 }
 export type Collection = keyof Entities;
 export interface ListOptions {
   before?: { createdAt: number; id: string }; limit?: number; expiresBefore?: number;
   search?: string; excludeRetired?: boolean; deletedBefore?: number;
+  excludeNotebookBirthdays?: boolean;
+  birthdayReminderDueBefore?: number;
+  birthdayReminderChannel?: 'wechat' | 'android';
 }
 export interface Unit {
   get<K extends Collection>(collection: K, id: string): Promise<Entities[K] | null>;

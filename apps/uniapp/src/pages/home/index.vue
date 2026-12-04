@@ -31,17 +31,7 @@ const { appName, statusBarHeight, assets, family, loading, ready, error } = refs
 <view class="home-section-title">
 <text>家里的小事</text>
 </view>
-<view class="module-card notebook-module" @tap="handlers.openRecipes">
-<view class="module-top"><view class="module-icon"><text class="notebook-symbol">♧</text></view><text class="module-title">家庭菜谱</text></view>
-<text class="module-description">把喜欢的菜，记在我们家。<text>一起选菜，一起买齐。</text></text>
-<view class="module-bottom"><text>打开菜谱</text><text>↗</text></view>
-</view>
-<view class="module-card notebook-module" @tap="handlers.openNotebook">
-<view class="module-top"><view class="module-icon"><text class="notebook-symbol">▤</text></view><text class="module-title">家庭记事</text></view>
-<text class="module-description">日历、清单和笔记，一起记住生活。<text>哪天做什么，打开就知道。</text></text>
-<view class="module-bottom"><text>打开记事</text><text>↗</text></view>
-</view>
-<view class="module-card" @tap="handlers.openWardrobe">
+<view class="module-card notebook-module" @tap="handlers.openWardrobe">
 <view class="module-top">
 <view class="module-icon">
 <image :src="displayPath((assets?.imgShirt))" mode="aspectFit">
@@ -55,6 +45,26 @@ const { appName, statusBarHeight, assets, family, loading, ready, error } = refs
 <text>打开衣橱</text>
 <text>↗</text>
 </view>
+</view>
+<view class="module-card notebook-module" @tap="handlers.openNotebook">
+<view class="module-top"><view class="module-icon"><text class="notebook-symbol">▤</text></view><text class="module-title">家庭记事</text></view>
+<text class="module-description">日历、清单和笔记，一起记住生活。<text>哪天做什么，打开就知道。</text></text>
+<view class="module-bottom"><text>打开记事</text><text>↗</text></view>
+</view>
+<view class="module-card notebook-module" @tap="handlers.openRecipes">
+<view class="module-top"><view class="module-icon"><text class="notebook-symbol">♧</text></view><text class="module-title">家庭菜谱</text></view>
+<text class="module-description">把喜欢的菜，记在我们家。<text>一起选菜，一起买齐。</text></text>
+<view class="module-bottom"><text>打开菜谱</text><text>↗</text></view>
+</view>
+<view class="module-card notebook-module" @tap="handlers.openSpeech">
+<view class="module-top"><view class="module-icon"><text class="notebook-symbol">✦</text></view><text class="module-title">口才练习</text></view>
+<text class="module-description">每日词汇、情景对练。<text>把表达练得更从容。</text></text>
+<view class="module-bottom"><text>开始练习</text><text>↗</text></view>
+</view>
+<view class="module-card notebook-module" @tap="handlers.openEnglish">
+<view class="module-top"><view class="module-icon"><text class="notebook-symbol">Aa</text></view><text class="module-title">英语学习</text></view>
+<text class="module-description">拍照或输入，中英双向翻译。<text>听懂生活，也自在开口。</text></text>
+<view class="module-bottom"><text>开始学习</text><text>↗</text></view>
 </view>
 <view class="home-footer">
 <text class="privacy-link" @tap="handlers.viewPrivacy">隐私保护指引</text>

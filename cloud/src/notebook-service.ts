@@ -11,6 +11,8 @@ import { createNotebookReminders, NotebookWechatConfig, readNotebookWechatConfig
 import { notebookParticipantUserIds } from './notebook-participants';
 import { createCycleService } from './cycle-service';
 import { createCycleAi } from './cycle-ai';
+import { nextBirthdayDate, parseNotebookBirthday } from './notebook-birthday';
+import { nextNotebookBirthdayReminderAt } from './notebook-reminder-schedule';
 
 const RETENTION = 30 * 86400000;
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -69,7 +71,7 @@ function blank(id: string, familyId: string, userId: string, timestamp: number):
     items: [], imageIds: [], status: 'active', version: 1, createdAt: timestamp, updatedAt: timestamp,
     createdBy: userId, updatedBy: userId, deletedAt: null, requestFingerprint: '', referenceFence: 0, cleanupAssetIds: [] };
 }
-const allowedFields = ['kind', 'category', 'title', 'body', 'noteMemberId', 'date', 'startTime', 'endTime', 'participantMemberIds', 'participantUserIds', 'place', 'listId', 'noteId', 'reminderMinutes', 'eventState', 'pinned', 'items', 'imageIds'];
+const allowedFields = ['kind', 'category', 'title', 'body', 'noteMemberId', 'date', 'startTime', 'endTime', 'participantMemberIds', 'participantUserIds', 'place', 'listId', 'noteId', 'reminderMinutes', 'eventState', 'pinned', 'items', 'imageIds', 'birthday'];
 export function validateNotebookDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
@@ -78,6 +80,14 @@ export function validateNotebookDate(value: string): boolean {
 function applyPatch(entry: NotebookRecord, input: Input, userId: string, timestamp: number, creating = false): NotebookRecord {
   if (!Object.keys(input).length || Object.keys(input).some(key => !allowedFields.includes(key))) return fail('INVALID_INPUT', '内容包含不支持的字段');
   const row = { ...entry };
+  if (input.birthday !== undefined) {
+    if (input.birthday === null) {
+      if (entry.birthday) return fail('INVALID_INPUT', '请通过删除操作移除生日记录');
+    } else {
+      try { row.birthday = parseNotebookBirthday(input.birthday, timestamp); }
+      catch (error) { return fail('INVALID_INPUT', error instanceof Error ? error.message : '生日信息无效'); }
+    }
+  }
   if (input.kind !== undefined) {
     if (!['event', 'list', 'note'].includes(String(input.kind)) || (!creating && input.kind !== entry.kind)) return fail('INVALID_INPUT', '内容类型无效');
     row.kind = input.kind as NotebookRecord['kind'];
@@ -88,7 +98,15 @@ function applyPatch(entry: NotebookRecord, input: Input, userId: string, timesta
     row.category = category;
   } else if (creating && row.kind === 'list') row.category = '其他';
   for (const key of ['title', 'body', 'noteMemberId', 'date', 'startTime', 'endTime', 'place', 'listId', 'noteId'] as const) {
-    if (input[key] !== undefined) row[key] = text(input[key], key === 'body' ? 20000 : key === 'title' ? 120 : key === 'place' ? 300 : 120, key !== 'title');
+    if (input[key] !== undefined) row[key] = text(input[key], key === 'body' ? 20000 : key === 'title' ? 120 : key === 'place' ? 300 : 120, key !== 'title' || Boolean(row.birthday));
+  }
+  if (row.birthday) {
+    if (row.kind !== 'event') return fail('INVALID_INPUT', '生日只能记录在日历中');
+    row.title = `${row.birthday.name}生日`;
+    row.date = nextBirthdayDate(row.birthday, new Date(timestamp + 8 * 3600_000).toISOString().slice(0, 10));
+    row.recurrence = 'yearly-birthday';
+    if (!row.date) return fail('INVALID_INPUT', '当前日期超出生日历法支持范围');
+    if (row.endTime) return fail('INVALID_INPUT', '生日不需要结束时间');
   }
   if (!row.title) return fail('INVALID_INPUT', '请填写标题');
   if (row.date && !validateNotebookDate(row.date)) return fail('INVALID_INPUT', '日期无效');
@@ -128,6 +146,12 @@ function applyPatch(entry: NotebookRecord, input: Input, userId: string, timesta
   if (row.kind !== 'list' && row.items.length) return fail('INVALID_INPUT', '只有清单可以包含勾选项目');
   if (row.kind !== 'event' && (row.listId || row.noteId || row.participantMemberIds?.length || row.participantUserIds.length || row.date || row.startTime || row.endTime || row.reminderMinutes !== null)) return fail('INVALID_INPUT', '日期、参与人和关联只用于日程');
   if (row.kind === 'event' && (!row.date || !(row.participantMemberIds ?? row.participantUserIds).length)) return fail('INVALID_INPUT', '请选择日期和参与人');
+  if (row.birthday && (!row.startTime || row.eventState !== 'planned' || row.reminderMinutes !== null && ![0, 1440, 10080].includes(row.reminderMinutes))) return fail('INVALID_INPUT', '请选择生日提醒时间及当天、提前1天、提前7天或不提醒');
+  if (row.birthday) {
+    const reminderAt = nextNotebookBirthdayReminderAt(row, timestamp);
+    row.birthdayWechatReminderAt = reminderAt;
+    row.birthdayAndroidReminderAt = reminderAt;
+  }
   if (row.kind === 'note' && !row.noteMemberId && (creating || input.noteMemberId !== undefined)) return fail('INVALID_INPUT', '请选择笔记所属家庭成员');
   if (row.kind !== 'note' && row.noteMemberId) return fail('INVALID_INPUT', '只有笔记需要成员归属');
   return row;
@@ -217,7 +241,8 @@ export function createNotebookService(repo: Repository, storage: ImageStorage, o
     const current = await Promise.all(rows.map(row => load(repo, familyId, row._id)));
     await auth(repo, userId, familyId);
     const result = await Promise.all(current.map(async row => {
-      const { _id, familyId: _familyId, imageIds: ids, requestFingerprint: _fingerprint, referenceFence: _fence, cleanupAssetIds: _cleanup, ...entry } = row;
+      const { _id, familyId: _familyId, imageIds: ids, requestFingerprint: _fingerprint, referenceFence: _fence, cleanupAssetIds: _cleanup,
+        birthdayWechatReminderAt: _wechatAt, birthdayAndroidReminderAt: _androidAt, ...entry } = row;
       return { ...entry, participantUserIds: await notebookParticipantUserIds(repo, row), id: _id, images: row.status === 'active' ? ids.map(id => images.find(v => v.id === id)).filter((v): v is { id: string; url: string } => Boolean(v)) : [] };
     }));
     await auth(repo, userId, familyId);

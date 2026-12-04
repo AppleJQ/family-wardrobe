@@ -5,4 +5,6 @@ export const APP_ROUTES = {
   family: '/pages/cloud/index?section=account',
   notebook: '/pages/notebook/index',
   recipes: '/pages/recipes/index',
+  speech: '/pages/speech/index',
+  english: '/pages/english/index',
 };

@@ -7,7 +7,7 @@ import RecipeEditor from '../../components/recipes/RecipeEditor.vue';
 import RecipePicture from '../../components/recipes/RecipePicture.vue';
 import PageBackGuard from '../../components/PageBackGuard.vue';
 import { platform, isWechat } from '../../platform/runtime';
-const {s,filtered,currentList,currentRecipe,refresh,candidateDish,select,selectRecipe,selectedRecipe,open,startEditor,resumeEditor,saveEditor,discardEditor,removeRecipe,choosePhoto,removePhoto,previewPhoto,switchTab,back,prepare,exclude,newSummaryItem,generateList,toggle,addItem,deleteItem,editItem,saveItem,renameList,deleteList,openPreference,savePreference,toggleMember,runAi,recheckAi,resetAi,applyDraft,saveSuggested,accountName}=useRecipes();
+const {s,filtered,currentList,currentRecipe,refresh,retrySync,candidateDish,select,selectRecipe,selectedRecipe,open,startEditor,resumeEditor,saveEditor,discardEditor,removeRecipe,choosePhoto,removePhoto,previewPhoto,switchTab,back,prepare,exclude,newSummaryItem,generateList,toggle,addItem,deleteItem,editItem,saveItem,renameList,deleteList,openPreference,savePreference,toggleMember,runAi,recheckAi,resetAi,applyDraft,saveSuggested,accountName}=useRecipes();
 const statusBar=platform.getWindowInfo().statusBarHeight;
 const heading=computed(()=>({library:'我们家的菜谱',detail:'这道菜',editor:s.editor?.id?'编辑菜谱':'记下一道菜',ai:'今天想吃什么',selection:'这次做这些',prepare:'出门前，核对一下',shopping:'买菜清单',prefs:'家里的口味'}[s.view]));
 const subtitle=computed(()=>({library:'把喜欢的味道，慢慢记下来。',detail:'',editor:'先记住名字，做法可以慢慢补。',ai:'熟悉的家常菜，也可以换点新口味。',selection:'选好菜，再看看需要买什么。',prepare:'家里已有的就不用再买。',shopping:'一起买齐，一起回家。',prefs:'记住每个人喜欢的味道。'}[s.view]));
@@ -26,6 +26,7 @@ async function clearSelected(){if((await uni.showModal({title:'清空这次选�
   <scroll-view class="rc-scroll" scroll-y enhanced :show-scrollbar="false">
     <view class="rc-content">
       <view v-if="s.error" class="rc-error"><text>{{s.error}}</text><button class="rc-link" :disabled="s.busy||s.loading" @tap="refresh">刷新数据</button></view>
+      <view v-if="s.home&&(s.syncing||s.syncError)" class="rc-row rc-between rc-caption"><text>{{s.syncError||'正在同步完整菜谱与买菜清单…'}}</text><button v-if="s.syncError" class="rc-link" :disabled="s.busy||s.syncing" @tap="retrySync">重试</button></view>
       <view v-if="s.privacyRequired&&isWechat&&s.view==='editor'" class="rc-box"><text class="rc-section-title">使用菜谱照片前，请阅读</text><text class="rc-caption rc-block">照片会保存到家庭菜谱供家人查看。截图仅在你主动整理时交给智能服务，识别结果可修改后保存。</text><button class="rc-link" @tap="platform.openPrivacyContract()">{{s.privacyName}}</button><button class="rc-primary rc-wide" open-type="agreePrivacyAuthorization" @agreeprivacyauthorization="s.privacyRequired=false;choosePhoto()">同意并继续选图</button><button class="rc-link" @tap="s.privacyRequired=false">暂不使用</button></view>
       <view v-if="s.loading&&!s.home" class="rc-empty">正在打开我们的菜谱…</view>
       <view v-if="!s.home&&!s.loading&&!s.error" class="rc-empty">加入家庭后，和家人一起记录喜欢的菜。</view>

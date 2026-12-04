@@ -5,6 +5,11 @@ import { Identity, Input, Repository, Unit } from './model';
 import { NotebookRecord, NotebookReminderDelivery } from './notebook-model';
 import { notebookParticipantUserIds } from './notebook-participants';
 import { notebookReminderSettings } from './notebook-notification-model';
+import {
+  hasNotebookBirthdayReminder, isNotebookBirthday, notebookBirthdayOccurrenceDue, notebookBirthdayOccurrences,
+  notebookDeliveryFingerprint, notebookReminderFingerprint as scheduleFingerprint, notebookReminderTime,
+  NotebookReminderOccurrence, scanNotebookBirthdays,
+} from './notebook-reminder-schedule';
 
 type LogicalField = 'title' | 'dateTime' | 'place' | 'participants';
 export interface NotebookWechatConfig {
@@ -61,11 +66,6 @@ function due(row: NotebookRecord, now: number) {
 }
 const subscriptionId = (entryId: string, userId: string) => hash(`notebook/subscription/${entryId}/${userId}`);
 const preferenceId = (familyId: string, userId: string) => hash(`notebook/preference/${familyId}/${userId}`);
-// Content edits and detached links do not create a different reminder plan.
-const scheduleFingerprint = (row: NotebookRecord) => hash(JSON.stringify([
-  row.familyId, row._id, row.date, row.startTime, row.reminderMinutes,
-  row.participantMemberIds === undefined ? [...new Set(row.participantUserIds)].sort() : { members: [...new Set(row.participantMemberIds)].sort() },
-]));
 const deliveryId = (entryId: string, fingerprint: string, userId: string) => hash(`notebook/delivery/${entryId}/${fingerprint}/${userId}/wechat`);
 function beijingDate(now: number) { return new Date(now + 8 * 3600_000).toISOString().slice(0, 10); }
 
@@ -94,7 +94,7 @@ export function createNotebookReminders(repo: Repository, options: NotebookRemin
       if (!row || !await account(unit, userId, row.familyId, true)) return fail('NOT_FOUND', '日程不存在或无权访问');
       if (row.version !== input.version) return fail('CONFLICT', '日程已被家人修改，请刷新后重试');
       if (!(await notebookParticipantUserIds(unit, row, true)).includes(userId)) return fail('FORBIDDEN', '仅参与人可开启自己的提醒');
-      if (reminderAt(row) === null) return { enabled: false, message: '请为有效日程设置具体时间及一天以内的提醒' };
+      if (isNotebookBirthday(row) ? !hasNotebookBirthdayReminder(row) : reminderAt(row) === null) return { enabled: false, message: '请为有效日程或生日设置具体时间和提醒' };
       const user = await unit.get('users', userId);
       if (!user?._openid) return { enabled: false, message: '请先使用微信小程序账号绑定后开启微信提醒' };
       const id = subscriptionId(row._id, userId), previous = await unit.get('notebook_reminder_subscriptions', id);
@@ -107,13 +107,16 @@ export function createNotebookReminders(repo: Repository, options: NotebookRemin
         version: (pref?.version || 0) + 1, createdAt: pref?.createdAt || now(), updatedAt: now() });
       await unit.put('notebook_entries', { ...row, referenceFence: row.referenceFence + 1 });
       // The registration records this account's request, not WeChat quota or receipt.
-      return { enabled: true, message: '已登记本日程的微信提醒，实际发送以微信订阅权限为准' };
+      return { enabled: true, message: isNotebookBirthday(row)
+        ? '已登记生日微信提醒，每年实际发送仍以本人微信订阅权限为准'
+        : '已登记本日程的微信提醒，实际发送以微信订阅权限为准' };
     });
   }
-  async function eligible(unit: Unit, snapshot: NotebookRecord, userId: string) {
+  async function eligible(unit: Unit, snapshot: NotebookRecord, userId: string, occurrence: NotebookReminderOccurrence) {
     const row = await unit.get('notebook_entries', snapshot._id);
     if (!row || row.familyId !== snapshot.familyId || scheduleFingerprint(row) !== scheduleFingerprint(snapshot)
-      || !due(row, now()) || !(await notebookParticipantUserIds(unit, row, true)).includes(userId)) return null;
+      || !(isNotebookBirthday(row) ? notebookBirthdayOccurrenceDue(row, occurrence, now(), LATE_WINDOW) : due(row, now()))
+      || !(await notebookParticipantUserIds(unit, row, true)).includes(userId)) return null;
     const user = await account(unit, userId, row.familyId, true);
     const sub = await unit.get('notebook_reminder_subscriptions', subscriptionId(row._id, userId));
     const pref = await unit.get('notebook_reminder_preferences', preferenceId(row.familyId, userId));
@@ -124,14 +127,14 @@ export function createNotebookReminders(repo: Repository, options: NotebookRemin
     // these same documents and therefore conflict with a concurrent claim.
     await unit.put('notebook_entries', { ...row, referenceFence: row.referenceFence + 1 });
     if (pref) await unit.put('notebook_reminder_preferences', { ...pref, version: pref.version + 1 });
-    return { row, openid: user._openid };
+    return { row: { ...row, date: occurrence.date, startTime: notebookReminderTime(row) }, openid: user._openid };
   }
-  async function deliver(snapshot: NotebookRecord, userId: string) {
-    const id = deliveryId(snapshot._id, scheduleFingerprint(snapshot), userId), claimToken = randomUUID();
+  async function deliver(snapshot: NotebookRecord, userId: string, occurrence: NotebookReminderOccurrence) {
+    const id = deliveryId(snapshot._id, notebookDeliveryFingerprint(snapshot, occurrence), userId), claimToken = randomUUID();
     const claimed = await repo.transaction(async unit => {
       const old = await unit.get('notebook_reminder_deliveries', id);
       if (old && (old.status !== 'claimed' || old.leaseUntil > now())) return false;
-      if (!await eligible(unit, snapshot, userId)) return false;
+      if (!await eligible(unit, snapshot, userId, occurrence)) return false;
       await unit.put('notebook_reminder_deliveries', { _id: id, familyId: snapshot.familyId, entryId: snapshot._id,
         entryVersion: snapshot.version, userId, channel: 'wechat', status: 'claimed', claimToken,
         leaseUntil: now() + LEASE, createdAt: old?.createdAt || now(), updatedAt: now(), errorCode: '' });
@@ -141,7 +144,7 @@ export function createNotebookReminders(repo: Repository, options: NotebookRemin
     const fresh = await repo.transaction(async unit => {
       const ledger = await unit.get('notebook_reminder_deliveries', id);
       if (!ledger || ledger.claimToken !== claimToken || ledger.status !== 'claimed' || ledger.leaseUntil <= now()) return null;
-      const recipient = await eligible(unit, snapshot, userId);
+      const recipient = await eligible(unit, snapshot, userId, occurrence);
       await unit.put('notebook_reminder_deliveries', { ...ledger, status: recipient ? 'sending' : 'cancelled', updatedAt: now() });
       return recipient;
     });
@@ -182,19 +185,41 @@ export function createNotebookReminders(repo: Repository, options: NotebookRemin
       let before = scan?.before || undefined, finished = false;
       // A persistent per-date continuation prevents repeatedly scanning only page 1.
       while (stats.scanned < MAX_SCAN && stats.attempted < MAX_SEND && !finished) {
-        const rows = await repo.list('notebook_entries', { kind: 'event', status: 'active', date }, { before, limit: 50 });
+        const rows = await repo.list('notebook_entries', { kind: 'event', status: 'active', date }, { before, limit: 50, excludeNotebookBirthdays: true });
         if (!rows.length) { before = undefined; break; }
+        let processed = 0, capped = false;
         for (const row of rows) {
           if (stats.scanned >= MAX_SCAN || stats.attempted >= MAX_SEND) break;
           stats.scanned++;
-          if (due(row, now())) for (const userId of [...new Set(await notebookParticipantUserIds(repo, row))]) if (await deliver(row, userId)) stats.attempted++;
+          if (!isNotebookBirthday(row) && due(row, now())) {
+            const occurrence = { date: row.date, reminderAt: reminderAt(row)! };
+            for (const userId of [...new Set(await notebookParticipantUserIds(repo, row))]) {
+              if (stats.attempted >= MAX_SEND) { capped = true; break; }
+              if (await deliver(row, userId, occurrence)) stats.attempted++;
+            }
+          }
+          if (capped) break;
           before = { createdAt: row.createdAt, id: row._id };
+          processed++;
         }
-        finished = rows.length < 50;
+        finished = !capped && processed === rows.length && rows.length < 50;
         if (finished) before = undefined;
       }
       await repo.put('notebook_reminder_scans', { _id: scanId, date, before: before || null, createdAt: scan?.createdAt || now(), updatedAt: now() });
     }
+    const birthdays = await scanNotebookBirthdays(repo, 'wechat', now, async (row, remaining) => {
+      let attempted = 0, pending = false;
+      for (const occurrence of notebookBirthdayOccurrences(row, now(), LATE_WINDOW)) {
+        for (const userId of [...new Set(await notebookParticipantUserIds(repo, row))]) {
+          if (attempted >= remaining) return { attempted, complete: false };
+          if (await deliver(row, userId, occurrence)) attempted++;
+          const ledger = await repo.get('notebook_reminder_deliveries', deliveryId(row._id, notebookDeliveryFingerprint(row, occurrence), userId));
+          if (ledger?.status === 'claimed' || ledger?.status === 'sending') pending = true;
+        }
+      }
+      return { attempted, complete: !pending };
+    });
+    stats.scanned += birthdays.scanned; stats.attempted += birthdays.attempted;
     return stats;
   }
   return { subscribe, run };

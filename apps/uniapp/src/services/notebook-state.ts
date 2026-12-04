@@ -38,11 +38,11 @@ export function dateLabel(date: string): string {
   if (!date) return ''; const d = dateValue(date);
   return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 · 周${'日一二三四五六'[d.getUTCDay()]}`;
 }
-interface TimedEvent extends Participants { id?: string; kind?: string; status?: string; date: string; startTime: string; endTime: string; eventState?: string }
+interface TimedEvent extends Participants { id?: string; kind?: string; status?: string; date: string; startTime: string; endTime: string; eventState?: string; birthday?: unknown }
 export function findConflicts<T extends TimedEvent>(draft: TimedEvent, entries: T[]): T[] {
-  if (!draft.startTime || !draft.endTime) return [];
+  if (draft.birthday || !draft.startTime || !draft.endTime) return [];
   return entries.filter(entry => entry.id !== draft.id && entry.kind === 'event' && entry.status === 'active'
-    && entry.eventState !== 'cancelled' && entry.date === draft.date && entry.startTime && entry.endTime
+    && !entry.birthday && entry.eventState !== 'cancelled' && entry.date === draft.date && entry.startTime && entry.endTime
     && (entry.participantUserIds.some(id => draft.participantUserIds.includes(id))
       || entry.participantMemberIds?.some(id => draft.participantMemberIds?.includes(id)))
     && entry.startTime < draft.endTime && draft.startTime < entry.endTime);

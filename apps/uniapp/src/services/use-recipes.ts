@@ -8,12 +8,14 @@ type View = 'library' | 'detail' | 'editor' | 'ai' | 'selection' | 'prepare' | '
 interface SelectedDish { key: string; recipeId: string; recipe: RecipeWrite; images: Recipe['images'] }
 const confirm = async (content: string) => Boolean((await uni.showModal({ title: '请确认', content, confirmText: '确认', cancelText: '取消' })).confirm);
 export function useRecipes() {
-  const s = reactive({ home: null as RecipeHome | null, recipes: [] as Recipe[], lists: [] as ShoppingList[], view: 'library' as View, tab: 'library' as 'library' | 'ai' | 'shopping', query: '', category: '全部', loading: false, busy: false, error: '',
+  const s = reactive({ home: null as RecipeHome | null, recipes: [] as Recipe[], lists: [] as ShoppingList[], view: 'library' as View, tab: 'library' as 'library' | 'ai' | 'shopping', query: '', category: '全部', loading: false, busy: false, syncing: false, syncError: '', error: '',
     selected: [] as SelectedDish[], detail: null as SelectedDish | null, returnView: 'library' as View, editor: null as RecipeEditor | null, entry: 'manual' as 'manual' | 'generate' | 'import', importText: '', generateText: '',
     aiText: '', aiMode: 'meal' as 'single' | 'meal', memberIds: [] as string[], aiResult: null as RecipeAiResult | null, aiRequestId: '', aiAction: '', aiInput: null as Record<string, unknown> | null,
     listId: '', summary: [] as ShoppingItem[], excluded: [] as string[], listName: '这次买菜', extraName: '', editItemId: '', editItemName: '', prefMemberId: '', prefTaste: '', prefAvoid: '', prefStrict: '', prefVersion: 0, privacyRequired: false, privacyName: '隐私保护指引',
   });
   const scope = createRecipeScope(storageScope); let disposed = false, timer: ReturnType<typeof setInterval> | undefined, restored = '', owner = storageScope();
+  let syncEpoch = 0, syncSessionOpen = false, syncAccount = '', syncFamily = '', failedRecipeCursor = '', failedShoppingCursor = '';
+  const touchedRecipes = new Map<string, Recipe | null>(), touchedLists = new Map<string, ShoppingList | null>();
   let pendingSave: { value: RecipeWrite; requestId: string } | null = null;
   let pendingList: { name: string; dishes: string[]; items: ShoppingItem[]; requestId: string } | null = null;
   let pendingUpload: { base64: string; requestId: string } | null = null;
@@ -22,24 +24,84 @@ export function useRecipes() {
   const currentRecipe = computed(() => s.detail?.recipeId ? s.recipes.find(r => r.id === s.detail!.recipeId) || null : null);
   function key() { return s.home ? recipeStorageKey(storageScope(), s.home.familyId) : ''; }
   function persist() { const k = key(); if (!k || disposed || storageScope() !== owner) return; try { uni.setStorageSync(k, recipeClone({ selected: s.selected, editor: s.editor, entry: s.entry, aiText: s.aiText, aiMode: s.aiMode, memberIds: s.memberIds, importText: s.importText, generateText: s.generateText, aiRequestId: s.aiRequestId, aiAction: s.aiAction, aiInput: s.aiInput, summary: s.summary, excluded: s.excluded, listName: s.listName, extraName: s.extraName, prefMemberId: s.prefMemberId, prefTaste: s.prefTaste, prefAvoid: s.prefAvoid, prefStrict: s.prefStrict, prefVersion: s.prefVersion, pendingSave, pendingList, pendingUpload })); } catch { s.error = '本机草稿未能保存，请先保存菜谱后离开'; } }
-  function clear() { scope.invalidate(); s.loading = s.busy = false; s.home = null; s.recipes = []; s.lists = []; s.selected = []; s.editor = null; s.detail = null; s.aiResult = null; s.aiRequestId = ''; s.aiAction = ''; s.aiInput = null; s.memberIds = []; s.summary = []; s.excluded = []; s.view = s.tab = 'library'; s.prefMemberId = ''; s.prefTaste = s.prefAvoid = s.prefStrict = ''; s.prefVersion = 0; s.aiText = s.importText = s.generateText = ''; s.extraName = s.editItemName = s.editItemId = s.query = s.listId = ''; s.category = '全部'; s.listName = '这次买菜'; restored = ''; pendingSave = pendingList = pendingUpload = null; }
+  function invalidateSync() { syncEpoch++; syncSessionOpen = false; syncAccount = syncFamily = failedRecipeCursor = failedShoppingCursor = ''; touchedRecipes.clear(); touchedLists.clear(); s.syncing = false; s.syncError = ''; }
+  function clear() { scope.invalidate(); invalidateSync(); s.loading = s.busy = false; s.home = null; s.recipes = []; s.lists = []; s.selected = []; s.editor = null; s.detail = null; s.aiResult = null; s.aiRequestId = ''; s.aiAction = ''; s.aiInput = null; s.memberIds = []; s.summary = []; s.excluded = []; s.view = s.tab = 'library'; s.prefMemberId = ''; s.prefTaste = s.prefAvoid = s.prefStrict = ''; s.prefVersion = 0; s.aiText = s.importText = s.generateText = ''; s.extraName = s.editItemName = s.editItemId = s.query = s.listId = ''; s.category = '全部'; s.listName = '这次买菜'; restored = ''; pendingSave = pendingList = pendingUpload = null; }
   function report(error: unknown) { const code = (error as { code?: string })?.code; if (['UNAUTHENTICATED', 'FORBIDDEN', 'NO_FAMILY'].includes(code || '')) clear(); s.error = error instanceof Error ? error.message : '操作未完成，请稍后重试'; if (code === 'CONFLICT') s.error += '。你的草稿已保留，刷新后重新打开最新内容再修改。'; }
   function valid(token: ReturnType<typeof scope.begin>, family?: string) { return !disposed && scope.active(token) && (!family || s.home?.familyId === family); }
   function ownerGuard() { const account = storageScope(), family = s.home?.familyId; return () => !disposed && account === storageScope() && family === s.home?.familyId; }
+  function syncValid(epoch: number, account: string, family: string) { return !disposed && epoch === syncEpoch && account === storageScope() && s.home?.familyId === family; }
+  function mergeById<T extends {id: string}>(current: T[], incoming: T[], touched: Map<string, T | null>): T[] {
+    const rows = new Map(current.map(row => [row.id, row]));
+    for (const row of incoming) {
+      if (touched.has(row.id)) { const local = touched.get(row.id); if (local) rows.set(row.id, local); else rows.delete(row.id); }
+      else if (!rows.has(row.id)) rows.set(row.id, row);
+    }
+    for (const [id, local] of touched) { if (local) rows.set(id, local); else rows.delete(id); }
+    return [...rows.values()];
+  }
+  function reconcileSelection() {
+    s.selected = s.selected.filter(d => !d.recipeId || s.recipes.some(r => r.id === d.recipeId)).map(d => { const row = s.recipes.find(r => r.id === d.recipeId); return row ? dish(row) : d; });
+  }
+  async function loadRecipePages(cursor: string, epoch: number, account: string, family: string, failures: string[]) {
+    while (cursor && syncValid(epoch, account, family)) {
+      try {
+        const page = await api.page(family, cursor); if (!syncValid(epoch, account, family)) return;
+        s.recipes = mergeById(s.recipes, page.items, touchedRecipes); cursor = page.cursor; failedRecipeCursor = '';
+      } catch (error) {
+        if (!syncValid(epoch, account, family)) return;
+        const code = (error as {code?: string})?.code;
+        if (['UNAUTHENTICATED', 'FORBIDDEN', 'NO_FAMILY'].includes(code || '')) { report(error); return; }
+        failedRecipeCursor = cursor; failures.push(`菜谱：${error instanceof Error ? error.message : '同步失败'}`); return;
+      }
+    }
+  }
+  async function loadShoppingPages(cursor: string, epoch: number, account: string, family: string, failures: string[]) {
+    while (cursor && syncValid(epoch, account, family)) {
+      try {
+        const page = await api.shoppingPage(family, cursor); if (!syncValid(epoch, account, family)) return;
+        s.lists = mergeById(s.lists, page.items, touchedLists); cursor = page.cursor; failedShoppingCursor = '';
+      } catch (error) {
+        if (!syncValid(epoch, account, family)) return;
+        const code = (error as {code?: string})?.code;
+        if (['UNAUTHENTICATED', 'FORBIDDEN', 'NO_FAMILY'].includes(code || '')) { report(error); return; }
+        failedShoppingCursor = cursor; failures.push(`买菜清单：${error instanceof Error ? error.message : '同步失败'}`); return;
+      }
+    }
+  }
+  async function runBackfill(epoch: number, account: string, family: string, recipeCursor: string, shoppingCursor: string) {
+    if (!syncValid(epoch, account, family)) return;
+    s.syncing = true; s.syncError = '';
+    const failures: string[] = [];
+    await Promise.all([
+      loadRecipePages(recipeCursor, epoch, account, family, failures),
+      loadShoppingPages(shoppingCursor, epoch, account, family, failures),
+    ]);
+    if (!syncValid(epoch, account, family)) return;
+    s.syncing = false; s.syncError = failures.join('；');
+    if (!failedRecipeCursor && !failedShoppingCursor) {
+      syncSessionOpen = false; touchedRecipes.clear(); touchedLists.clear(); reconcileSelection();
+      if (!s.lists.some(l => l.id === s.listId)) s.listId = s.lists[0]?.id || '';
+      persist();
+    }
+  }
+  function retrySync() {
+    if (s.loading || s.busy || s.syncing || !syncSessionOpen || !s.home || !syncValid(syncEpoch, syncAccount, syncFamily)) return;
+    if (!failedRecipeCursor && !failedShoppingCursor) return;
+    void runBackfill(syncEpoch, syncAccount, syncFamily, failedRecipeCursor, failedShoppingCursor);
+  }
   async function refresh() {
-    if (s.loading || s.busy || !requireLogin('/pages/recipes/index')) return;
+    if (s.loading || s.busy || s.syncing || !requireLogin('/pages/recipes/index')) return;
     if (owner !== storageScope()) { clear(); owner = storageScope(); }
+    if (syncSessionOpen && (failedRecipeCursor || failedShoppingCursor)) { retrySync(); return; }
+    const epoch = ++syncEpoch; syncSessionOpen = false; failedRecipeCursor = failedShoppingCursor = ''; touchedRecipes.clear(); touchedLists.clear(); s.syncing = false; s.syncError = '';
     const token = scope.begin(); s.loading = true; s.error = '';
     try {
       const home = await api.home(); if (!valid(token)) return;
       // WeChat bootstrap may establish its stable account key after initial render.
       owner = storageScope();
       if (s.home && s.home.familyId !== home.familyId) { clear(); s.loading = false; return void refresh(); }
-      let rows = home.recipes, lists = home.shoppingLists, cursor = home.cursor;
-      while (cursor) { const page = await api.page(home.familyId, cursor); if (!valid(token)) return; rows = [...rows, ...page.items]; cursor = page.cursor; }
-      cursor = home.shoppingCursor;
-      while (cursor) { const page = await api.shoppingPage(home.familyId, cursor); if (!valid(token)) return; lists = [...lists, ...page.items]; cursor = page.cursor; }
-      s.home = home; s.recipes = rows; s.lists = lists;
+      syncAccount = owner; syncFamily = home.familyId; syncSessionOpen = Boolean(home.cursor || home.shoppingCursor);
+      s.home = home; s.recipes = mergeById([], home.recipes, touchedRecipes); s.lists = mergeById([], home.shoppingLists, touchedLists);
       const k = key(); if (restored !== k) {
         const draft = uni.getStorageSync(k); if (draft && typeof draft === 'object') {
           s.selected = Array.isArray(draft.selected) ? draft.selected : []; s.editor = draft.editor || null;
@@ -52,15 +114,20 @@ export function useRecipes() {
         } restored = k;
       }
       s.memberIds = s.memberIds.filter(id => home.members.some(m => m.id === id)); if (!s.memberIds.length) { const self = home.members.find(m => m.linkedUserId === home.userId); if (self) s.memberIds = [self.id]; }
-      s.selected = s.selected.filter(d => !d.recipeId || rows.some(r => r.id === d.recipeId)).map(d => { const r = rows.find(r => r.id === d.recipeId); return r ? dish(r) : d; });
+      s.selected = s.selected.map(d => { const row = s.recipes.find(r => r.id === d.recipeId); return row ? dish(row) : d; });
       const imageIds = [...new Set([...(s.editor?.images || []).map(i => i.id), ...s.selected.filter(d => !d.recipeId).flatMap(d => d.images.map(i => i.id))])];
       if (imageIds.length) {
-        const signed = await api.images(home.familyId, imageIds); if (!valid(token, home.familyId)) return;
-        const renew = (images: Recipe['images']) => images.map(i => signed.find(fresh => fresh.id === i.id) || i);
-        if (s.editor) s.editor.images = renew(s.editor.images); s.selected = s.selected.map(d => ({...d, images: renew(d.images)}));
+        void api.images(home.familyId, imageIds).then(signed => {
+          if (!syncValid(epoch, owner, home.familyId)) return;
+          const renew = (images: Recipe['images']) => images.map(i => { const fresh = signed.find(row => row.id === i.id); return fresh ? {...i, url: fresh.url} : i; });
+          if (s.editor) s.editor.images = renew(s.editor.images); s.selected = s.selected.map(d => ({...d, images: renew(d.images)}));
+          if (s.detail) s.detail.images = renew(s.detail.images); persist();
+        }).catch(() => {});
       }
-      if (!s.lists.some(l => l.id === s.listId)) s.listId = lists[0]?.id || '';
-      persist();
+      if (!s.lists.some(l => l.id === s.listId)) s.listId = s.lists[0]?.id || '';
+      persist(); s.loading = false;
+      if (home.cursor || home.shoppingCursor) void runBackfill(epoch, owner, home.familyId, home.cursor, home.shoppingCursor);
+      else { syncSessionOpen = false; reconcileSelection(); }
     } catch (e) { if (valid(token)) report(e); }
     finally { if (valid(token)) s.loading = false; }
   }
@@ -104,8 +171,8 @@ export function useRecipes() {
     }, row => { upsertRecipe(row); s.editor = null; pendingSave = null; s.detail = dish(row); s.returnView = 'library'; s.view = 'detail'; uni.showToast({title: '已保存', icon: 'success'}); });
   }
   async function discardEditor() { const active = ownerGuard(); if (!s.editor || !await confirm('放弃这份未保存的菜谱草稿？') || !active()) return; s.editor = null; pendingSave = pendingUpload = null; s.view = 'library'; persist(); }
-  function upsertRecipe(r: Recipe) { s.recipes = [r, ...s.recipes.filter(v => v.id !== r.id)]; s.selected = s.selected.map(d => d.recipeId === r.id ? dish(r) : d); }
-  async function removeRecipe() { const r = currentRecipe.value, active = ownerGuard(); if (!r || !await confirm(`删除“${r.name}”？已生成的买菜清单会保留。`) || !active()) return; await work(f => api.remove(f, r.id, r.version), () => { s.recipes = s.recipes.filter(v => v.id !== r.id); s.selected = s.selected.filter(d => d.recipeId !== r.id); s.detail = null; s.view = 'library'; }); }
+  function upsertRecipe(r: Recipe) { if (syncSessionOpen) touchedRecipes.set(r.id, r); s.recipes = [r, ...s.recipes.filter(v => v.id !== r.id)]; s.selected = s.selected.map(d => d.recipeId === r.id ? dish(r) : d); }
+  async function removeRecipe() { const r = currentRecipe.value, active = ownerGuard(); if (!r || !await confirm(`删除“${r.name}”？已生成的买菜清单会保留。`) || !active()) return; await work(f => api.remove(f, r.id, r.version), () => { if (syncSessionOpen) touchedRecipes.set(r.id, null); s.recipes = s.recipes.filter(v => v.id !== r.id); s.selected = s.selected.filter(d => d.recipeId !== r.id); s.detail = null; s.view = 'library'; }); }
   async function choosePhoto() {
     if (!s.editor || s.busy || !s.home) return;
     if (s.editor.images.length >= 9) { s.error = '每道菜最多9张图片'; return; }
@@ -153,7 +220,7 @@ export function useRecipes() {
       catch (error) { if (active() && pendingList === pending && ['INVALID_INPUT', 'PAYLOAD_TOO_LARGE'].includes((error as {code?: string}).code || '')) { pendingList = null; persist(); } throw error; }
     }, row => { upsertList(row); pendingList = null; s.listId = row.id; s.tab = 'shopping'; s.view = 'shopping'; });
   }
-  function upsertList(row: ShoppingList) { s.lists = [row, ...s.lists.filter(l => l.id !== row.id)]; }
+  function upsertList(row: ShoppingList) { if (syncSessionOpen) touchedLists.set(row.id, row); s.lists = [row, ...s.lists.filter(l => l.id !== row.id)]; }
   async function changeList(patch: {name?: string; items?: ShoppingItem[]}) { const row = currentList.value; if (!row) return; await work(f => api.shoppingUpdate(f, row, patch), upsertList); }
   async function toggle(item: ShoppingItem) { const row = currentList.value; if (!row) return; await work(f => api.toggle(f, row, item.id, !item.done), upsertList); }
   async function addItem() { const row = currentList.value, name = s.extraName.trim(); if (!row || !name) return; await changeList({items: [...row.items, {id: recipeRequestId(), name, kind: 'other', sources: [], done: false, completedBy: '', completedAt: null}]}); if (!s.error) s.extraName = ''; }
@@ -161,7 +228,7 @@ export function useRecipes() {
   function editItem(item: ShoppingItem) { s.editItemId = item.id; s.editItemName = item.name; }
   async function saveItem() { const name = s.editItemName.trim(), row = currentList.value; if (!row || !name) return; await changeList({items: row.items.map(i => i.id === s.editItemId ? {...i, name} : i)}); if (!s.error) s.editItemId = ''; }
   async function renameList() { const row = currentList.value, active = ownerGuard(); if (!row) return; const result = await uni.showModal({title: '修改清单名称', editable: true, placeholderText: row.name}); if (active() && currentList.value?.id === row.id && result.confirm && result.content?.trim()) await changeList({name: result.content.trim()}); }
-  async function deleteList() { const row = currentList.value, active = ownerGuard(); if (!row || !await confirm(`删除“${row.name}”？菜谱仍会保留。`) || !active()) return; await work(f => api.shoppingRemove(f, row), () => { s.lists = s.lists.filter(l => l.id !== row.id); s.listId = s.lists[0]?.id || ''; }); }
+  async function deleteList() { const row = currentList.value, active = ownerGuard(); if (!row || !await confirm(`删除“${row.name}”？菜谱仍会保留。`) || !active()) return; await work(f => api.shoppingRemove(f, row), () => { if (syncSessionOpen) touchedLists.set(row.id, null); s.lists = s.lists.filter(l => l.id !== row.id); s.listId = s.lists[0]?.id || ''; }); }
   function openPreference(memberId?: string) { if (!s.home || s.busy) return; s.prefMemberId = memberId || s.prefMemberId || s.home.members[0]?.id || ''; const p = s.home.preferences.find(p => p.memberId === s.prefMemberId); s.prefTaste = p?.taste || ''; s.prefAvoid = (p?.avoid || []).join('、'); s.prefStrict = (p?.strict || []).join('、'); s.prefVersion = p?.version || 0; s.view = 'prefs'; }
   async function savePreference() { const value = {memberId: s.prefMemberId, taste: s.prefTaste, avoid: splitRecipeNames(s.prefAvoid), strict: splitRecipeNames(s.prefStrict), version: s.prefVersion}; await work(f => api.preference(f, value), p => { if (s.home) s.home.preferences = [p, ...s.home.preferences.filter(v => v.memberId !== p.memberId)]; s.prefVersion = p.version; s.view = 'ai'; }); }
   function toggleMember(id: string) { if (!s.busy) s.memberIds = s.memberIds.includes(id) ? s.memberIds.filter(v => v !== id) : [...s.memberIds, id]; }
@@ -198,8 +265,8 @@ export function useRecipes() {
   const unsubscribe = onSessionChanged(() => { if (owner !== storageScope()) { clear(); owner = storageScope(); s.error = '账号已变化，请重新打开菜谱'; } });
   watch(() => [s.editor, s.selected, s.aiText, s.aiMode, s.memberIds, s.importText, s.generateText], persist, {deep: true});
   onShow(() => { void refresh(); timer = setInterval(() => { if (s.view === 'shopping' && !s.editItemId && !s.busy && !s.loading) void refresh(); }, 15000); });
-  onHide(() => { persist(); scope.invalidate(); if (timer) clearInterval(timer); timer = undefined; s.loading = s.busy = false; });
-  onUnmounted(() => { persist(); disposed = true; scope.invalidate(); unsubscribe(); if (timer) clearInterval(timer); });
+  onHide(() => { persist(); scope.invalidate(); invalidateSync(); if (timer) clearInterval(timer); timer = undefined; s.loading = s.busy = false; });
+  onUnmounted(() => { persist(); disposed = true; scope.invalidate(); invalidateSync(); unsubscribe(); if (timer) clearInterval(timer); });
   function accountName(id: string) { return s.home?.accounts.find(a => a.userId === id)?.name || '家人'; }
-  return {s, filtered, currentList, currentRecipe, refresh, dish, candidateDish, select, selectRecipe, selectedRecipe, open, startEditor, resumeEditor, saveEditor, discardEditor, removeRecipe, choosePhoto, removePhoto, previewPhoto, switchTab, back, prepare, exclude, newSummaryItem, generateList, toggle, addItem, deleteItem, editItem, saveItem, renameList, deleteList, openPreference, savePreference, toggleMember, runAi, recheckAi, resetAi, applyDraft, saveSuggested, accountName, persist};
+  return {s, filtered, currentList, currentRecipe, refresh, retrySync, dish, candidateDish, select, selectRecipe, selectedRecipe, open, startEditor, resumeEditor, saveEditor, discardEditor, removeRecipe, choosePhoto, removePhoto, previewPhoto, switchTab, back, prepare, exclude, newSummaryItem, generateList, toggle, addItem, deleteItem, editItem, saveItem, renameList, deleteList, openPreference, savePreference, toggleMember, runAi, recheckAi, resetAi, applyDraft, saveSuggested, accountName, persist};
 }

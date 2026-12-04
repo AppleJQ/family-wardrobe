@@ -1,9 +1,12 @@
+import type { NotebookBirthday } from './notebook-birthday';
 /** Shared wire contract. This module has no platform or Node.js dependencies. */
 export type NotebookKind = 'event' | 'list' | 'note';
 export type NotebookStatus = 'active' | 'deleted' | 'purged';
 export interface NotebookItem { id: string; text: string; done: boolean; completedBy: string; completedAt: number | null }
 export interface NotebookImage { id: string; url: string }
 export interface NotebookEntry {
+  birthday?: NotebookBirthday | null;
+  recurrence?: 'yearly-birthday' | '';
   category?: string;
   id: string; kind: NotebookKind; title: string; status: NotebookStatus; version: number;
   createdAt: number; updatedAt: number; createdBy: string; updatedBy: string; deletedAt: number | null;
@@ -29,6 +32,7 @@ export interface NotebookAiResult {
   answer: string; entryIds: string[]; error?: string;
 }
 export interface NotebookWrite {
+  birthday?: NotebookBirthday | null;
   category?: string;
   kind?: NotebookKind; title?: string; body?: string; noteMemberId?: string;
   date?: string; startTime?: string; endTime?: string; participantMemberIds?: string[]; participantUserIds?: string[];
@@ -38,6 +42,8 @@ export interface NotebookWrite {
 
 /** Server-only persistence shapes; never return these records directly. */
 export interface NotebookRecord extends Omit<NotebookEntry, 'id' | 'images'> {
+  birthdayWechatReminderAt?: number | null;
+  birthdayAndroidReminderAt?: number | null;
   _id: string; familyId: string; imageIds: string[]; requestFingerprint: string;
   referenceFence: number; cleanupAssetIds: string[];
 }

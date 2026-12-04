@@ -4,6 +4,7 @@ import { isWechat } from '../platform/runtime';
 import { clearSession,getSession,requireLogin } from './session';
 import { displayPath,readBase64 } from '../platform/files';
 import { compressPhoto } from '../platform/images';
+import { logPerformanceEvent, performanceEvent } from './performance';
 export interface CloudMember {id:string;name:string;version:number}
 export interface CloudFamily {id:string;name:string;role:'owner'|'member'}
 export interface FamilyAccount {userId:string;role:'owner'|'member';isSelf:boolean;label:string}
@@ -14,6 +15,9 @@ export class CloudError extends Error {constructor(public code:string,message:st
 interface Envelope<T>{ok:boolean;data:T;error?:{code:string;message:string}}
 const friendly:Record<string,string>={AI_BALANCE_LOW:'智能功能暂不可用，请稍后再试',AI_NOT_CONFIGURED:'智能功能暂不可用，请稍后再试',CUTOUT_NOT_CONFIGURED:'去背景暂不可用，请稍后再试',CUTOUT_CACHE_UNAVAILABLE:'预览暂不可读取，请稍后再试'};
 export async function httpCall<T>(group:string,action:string,data:Record<string,unknown>={}):Promise<T>{
+  const startedAt=Date.now();
+  let status:'success'|'failure'='success';
+  try{
   const base=import.meta.env.VITE_API_BASE_URL?.trim();
   if(!base)throw new CloudError('NOT_CONFIGURED','服务连接尚未配置，请联系应用维护者');
   if(!/^https:\/\//i.test(base) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//.test(base))throw new CloudError('NOT_CONFIGURED','服务地址需要使用 HTTPS');
@@ -27,6 +31,12 @@ export async function httpCall<T>(group:string,action:string,data:Record<string,
   }catch{throw new CloudError('NETWORK','暂时无法连接，请检查网络后重试');}
   if(statusCode===413)throw new CloudError('PAYLOAD_TOO_LARGE','图片请求过大，请重新选择较小的照片');
   return unpack(result,session?.token);
+  }catch(error){
+    status='failure';
+    throw error;
+  }finally{
+    logPerformanceEvent(performanceEvent('request',group,startedAt,status,{action,transport:'http'}),import.meta.env.DEV);
+  }
 }
 function unpack<T>(result:Envelope<T>,dispatchedToken?:string):T{
   if(!result?.ok){
@@ -41,6 +51,8 @@ function unpack<T>(result:Envelope<T>,dispatchedToken?:string):T{
 }
 export async function call<T>(name:string,action:string,data:Record<string,unknown>={}):Promise<T>{
   // #ifdef MP-WEIXIN
+  const startedAt=Date.now();
+  let status:'success'|'failure'='success';
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{
     const request=wx.cloud.callFunction({name,data:{...data,action},config:{env:CLOUD_ENV}});
@@ -48,8 +60,8 @@ export async function call<T>(name:string,action:string,data:Record<string,unkno
     const result=unpack(response.result as Envelope<T>);
     if(name==='bootstrapUser' && result && typeof result==='object' && 'userId' in result)uni.setStorageSync('family-home-wx-user-id',result.userId);
     return result;
-  }catch(error){if(error instanceof CloudError)throw error;throw new CloudError('NETWORK','暂时无法连接，请检查网络后重试');}
-  finally{if(timer!==undefined)clearTimeout(timer);}
+  }catch(error){status='failure';if(error instanceof CloudError)throw error;throw new CloudError('NETWORK','暂时无法连接，请检查网络后重试');}
+  finally{if(timer!==undefined)clearTimeout(timer);logPerformanceEvent(performanceEvent('request',name,startedAt,status,{action,transport:'wechat-cloud'}),import.meta.env.DEV);}
   // #endif
   // #ifndef MP-WEIXIN
   if(!getSession()){requireLogin();throw new CloudError('UNAUTHENTICATED','请先登录');}
@@ -59,8 +71,13 @@ export async function call<T>(name:string,action:string,data:Record<string,unkno
 function isInitialRead(name:string,action:string):boolean{return action==='home'||(name==='bootstrapUser'&&action==='bootstrap');}
 export async function authCall<T>(action:string,data:Record<string,unknown>={}):Promise<T>{
   // #ifdef MP-WEIXIN
-  const response=await wx.cloud.callFunction({name:'multiPlatformApi',data:{group:'auth',action,data},config:{env:CLOUD_ENV}});
-  return unpack(response.result as Envelope<T>);
+  const startedAt=Date.now();
+  let status:'success'|'failure'='success';
+  try{
+    const response=await wx.cloud.callFunction({name:'multiPlatformApi',data:{group:'auth',action,data},config:{env:CLOUD_ENV}});
+    return unpack(response.result as Envelope<T>);
+  }catch(error){status='failure';throw error;}
+  finally{logPerformanceEvent(performanceEvent('request','auth',startedAt,status,{action,transport:'wechat-cloud'}),import.meta.env.DEV);}
   // #endif
   // #ifndef MP-WEIXIN
   return httpCall<T>('auth',action,data);
